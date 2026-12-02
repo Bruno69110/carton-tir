@@ -8,6 +8,8 @@ const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
 const UNCERTAINTY_BAND_MM = 0.75;
 const MAX_AUTO_DETECTED_SHOTS = 10;
 const MAX_SPLIT_SHOTS_PER_COMPONENT = MAX_AUTO_DETECTED_SHOTS;
+const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
+const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const BULL_MORPHOLOGY_RADIUS = 1;
 const TOUCH_POINTER_OFFSET_PX = 60;
 const MIN_IMAGE_ZOOM = 1;
@@ -326,10 +328,12 @@ function detectImpactComponents(target, image, geometry) {
       return contrast >= Math.max(16, backgroundLuminance * 0.2);
     }
     const contrastThreshold = Math.max(24, backgroundLuminance * 0.16);
+    const colorSpread = Math.max(red, green, blue) - Math.min(red, green, blue);
     return contrast <= -contrastThreshold
       || (
         contrast >= contrastThreshold
         && (backgroundLuminance < 175 || Math.min(red, green, blue) > 175)
+        && colorSpread <= Math.max(18, luminance * 0.1)
       );
   }
 
@@ -463,9 +467,10 @@ function detectImpactComponents(target, image, geometry) {
   let mergedCount = 0;
   let ignoredCount = 0;
   const candidates = components.map((component) => {
-    const estimatedCount = Math.max(1, Math.round(component.area / (expectedHoleArea * 0.9)));
+    const estimatedCount = Math.max(1, Math.round(component.area / (expectedHoleArea * HOLE_AREA_ESTIMATE_FACTOR)));
     const aspectRatio = Math.max(component.boxWidth / component.boxHeight, component.boxHeight / component.boxWidth);
-    if (estimatedCount > MAX_SPLIT_SHOTS_PER_COMPONENT || aspectRatio > (estimatedCount === 1 ? 2.5 : 4)) {
+    if (estimatedCount > MAX_SPLIT_SHOTS_PER_COMPONENT
+      || aspectRatio > (estimatedCount === 1 ? MAX_SINGLE_HOLE_ASPECT_RATIO : 4)) {
       ignoredCount += 1;
       return null;
     }
