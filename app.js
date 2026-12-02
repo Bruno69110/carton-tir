@@ -7,8 +7,7 @@ const PELLET_RADIUS_MM = 2.25;
 const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
 const UNCERTAINTY_BAND_MM = 0.75;
 const MAX_AUTO_DETECTED_SHOTS = 10;
-const MAX_SPLIT_SHOTS_PER_COMPONENT = 3;
-const MIN_BULL_IMPACT_LUMINANCE = 72;
+const MAX_SPLIT_SHOTS_PER_COMPONENT = MAX_AUTO_DETECTED_SHOTS;
 const BULL_MORPHOLOGY_RADIUS = 1;
 const TOUCH_POINTER_OFFSET_PX = 60;
 const MIN_IMAGE_ZOOM = 1;
@@ -79,6 +78,7 @@ const elements = {
   decimalTotal: document.getElementById("decimal-total"),
   saveSeries: document.getElementById("save-series"),
   exportSavedSeries: document.getElementById("export-saved-series"),
+  exportSavedSeriesCsv: document.getElementById("export-saved-series-csv"),
   savedCount: document.getElementById("saved-count"),
   savedList: document.getElementById("saved-list"),
   shotListHint: document.getElementById("shot-list-hint"),
@@ -266,11 +266,41 @@ function detectImpactComponents(target, image, geometry) {
   const pixelsPerMm = (geometry.outerRadiusPx / OUTER_RING_RADIUS_MM) * scaleX;
   const expectedHoleRadius = PELLET_RADIUS_MM * pixelsPerMm;
   const expectedHoleArea = Math.PI * expectedHoleRadius ** 2;
+  const scoringRingRadii = Array.from({ length: 10 }, (_, ring) =>
+    (TEN_RING_RADIUS_MM + ring * RING_WIDTH_MM) * pixelsPerMm);
   const minimumArea = Math.max(14, expectedHoleArea * 0.18);
   const pixelCount = width * height;
   const visited = new Uint8Array(pixelCount);
   const queue = new Int32Array(pixelCount);
   const components = [];
+  const integralWidth = width + 1;
+  const luminanceIntegral = new Float64Array(integralWidth * (height + 1));
+  for (let y = 0; y < height; y += 1) {
+    let rowLuminance = 0;
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      rowLuminance += 0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2];
+      luminanceIntegral[(y + 1) * integralWidth + x + 1] =
+        luminanceIntegral[y * integralWidth + x + 1] + rowLuminance;
+    }
+  }
+  const contrastRadius = Math.max(2, Math.round(expectedHoleRadius * 2.5));
+
+  function localLuminance(x, y) {
+    x = Math.round(x);
+    y = Math.round(y);
+    const left = Math.max(0, x - contrastRadius);
+    const right = Math.min(width - 1, x + contrastRadius);
+    const top = Math.max(0, y - contrastRadius);
+    const bottom = Math.min(height - 1, y + contrastRadius);
+    const topOffset = top * integralWidth;
+    const bottomOffset = (bottom + 1) * integralWidth;
+    const total = luminanceIntegral[bottomOffset + right + 1]
+      - luminanceIntegral[topOffset + right + 1]
+      - luminanceIntegral[bottomOffset + left]
+      + luminanceIntegral[topOffset + left];
+    return total / ((right - left + 1) * (bottom - top + 1));
+  }
 
   function isImpactPixel(index) {
     const x = index % width;
@@ -282,11 +312,25 @@ function detectImpactComponents(target, image, geometry) {
     const red = pixels[offset];
     const green = pixels[offset + 1];
     const blue = pixels[offset + 2];
-    const insideBlackBull = (x - centerX) ** 2 + (y - centerY) ** 2 <= (blackRadius * 1.08) ** 2;
+    const insideBlackBull = (x - centerX) ** 2 + (y - centerY) ** 2 <= blackRadius ** 2;
     const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
-    return insideBlackBull
-      ? luminance > MIN_BULL_IMPACT_LUMINANCE
-      : Math.min(red, green, blue) > 175;
+    const radialDistance = Math.hypot(x - centerX, y - centerY) || 1;
+    const backgroundLuminance = insideBlackBull
+      ? localLuminance(x, y)
+      : localLuminance(
+        x + ((x - centerX) / radialDistance) * contrastRadius,
+        y + ((y - centerY) / radialDistance) * contrastRadius
+      );
+    const contrast = luminance - backgroundLuminance;
+    if (insideBlackBull) {
+      return contrast >= Math.max(16, backgroundLuminance * 0.2);
+    }
+    const contrastThreshold = Math.max(24, backgroundLuminance * 0.16);
+    return contrast <= -contrastThreshold
+      || (
+        contrast >= contrastThreshold
+        && (backgroundLuminance < 175 || Math.min(red, green, blue) > 175)
+      );
   }
 
   const candidateMask = new Uint8Array(pixelCount);
@@ -349,6 +393,8 @@ function detectImpactComponents(target, image, geometry) {
     let tail = 0;
     let sumX = 0;
     let sumY = 0;
+    let sumRadius = 0;
+    let sumRadiusSquared = 0;
     let minX = width;
     let minY = height;
     let maxX = 0;
@@ -363,6 +409,9 @@ function detectImpactComponents(target, image, geometry) {
       const y = Math.floor(current / width);
       sumX += x;
       sumY += y;
+      const radiusFromCenter = Math.hypot(x - centerX, y - centerY);
+      sumRadius += radiusFromCenter;
+      sumRadiusSquared += radiusFromCenter ** 2;
       minX = Math.min(minX, x);
       minY = Math.min(minY, y);
       maxX = Math.max(maxX, x);
@@ -391,10 +440,18 @@ function detectImpactComponents(target, image, geometry) {
     const boxWidth = maxX - minX + 1;
     const boxHeight = maxY - minY + 1;
     if (tail < minimumArea || tail / (boxWidth * boxHeight) < 0.18) continue;
+    const componentCenterX = sumX / tail;
+    const componentCenterY = sumY / tail;
+    const meanRadius = sumRadius / tail;
+    const radialDeviation = Math.sqrt(Math.max(0, sumRadiusSquared / tail - meanRadius ** 2));
+    const ringTolerance = Math.max(1.5, expectedHoleRadius * 0.2);
+    const isScoringRing = scoringRingRadii.some((radius) => Math.abs(meanRadius - radius) <= ringTolerance)
+      && radialDeviation <= ringTolerance;
+    if (isScoringRing) continue;
     components.push({
       area: tail,
-      centerX: sumX / tail,
-      centerY: sumY / tail,
+      centerX: componentCenterX,
+      centerY: componentCenterY,
       boxWidth,
       boxHeight,
       density: tail / (boxWidth * boxHeight),
@@ -420,12 +477,13 @@ function detectImpactComponents(target, image, geometry) {
   }).filter(Boolean).sort((a, b) => b.confidence - a.confidence);
 
   candidates.forEach(({ component, estimatedCount }) => {
-    if (shots.length + estimatedCount > MAX_AUTO_DETECTED_SHOTS) {
+    const detectedCount = Math.min(estimatedCount, MAX_AUTO_DETECTED_SHOTS - shots.length);
+    if (detectedCount === 0) {
       ignoredCount += 1;
       return;
     }
-    if (estimatedCount > 1) mergedCount += 1;
-    shots.push(...splitImpactComponent(component, estimatedCount, width, scaleX, scaleY));
+    if (detectedCount > 1) mergedCount += 1;
+    shots.push(...splitImpactComponent(component, detectedCount, width, scaleX, scaleY));
   });
 
   return {
@@ -611,6 +669,7 @@ function persistSavedSeries(series) {
 function renderSavedSeries() {
   elements.savedCount.textContent = String(state.savedSeries.length);
   elements.exportSavedSeries.disabled = state.savedSeries.length === 0;
+  elements.exportSavedSeriesCsv.disabled = state.savedSeries.length === 0;
   elements.savedList.replaceChildren();
 
   if (state.savedSeries.length === 0) {
@@ -697,25 +756,80 @@ function exportSavedSeries() {
     exportedAt: exportedAt.toISOString(),
     series: state.savedSeries
   };
+  if (!downloadExportFile(
+    JSON.stringify(exportData, null, 2),
+    `carton-historique-${exportedAt.toISOString().slice(0, 10)}.json`,
+    "application/json"
+  )) return;
+
+  showToast(`${state.savedSeries.length} série(s) exportée(s) en JSON.`);
+}
+
+function escapeCsvField(value) {
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+function exportSavedSeriesCsv() {
+  if (state.savedSeries.length === 0) return;
+
+  const maxShotCount = state.savedSeries.reduce(
+    (maximum, series) => Math.max(maximum, series.shots.length),
+    0
+  );
+  const header = ["Date", "Nom du carton", "Total entier", "Total décimal", "Nombre de tirs"];
+  for (let shotIndex = 0; shotIndex < maxShotCount; shotIndex += 1) {
+    const shotNumber = shotIndex + 1;
+    header.push(`Tir ${shotNumber} entier`, `Tir ${shotNumber} décimal`, `Tir ${shotNumber} à vérifier`);
+  }
+
+  const rows = [header];
+  state.savedSeries.forEach((series) => {
+    const row = [
+      new Date(series.date).toLocaleString("fr-FR"),
+      series.targetName,
+      series.integerTotal,
+      formatDecimal(series.decimalTotal),
+      series.shots.length
+    ];
+    series.shots.forEach((shot) => {
+      row.push(
+        shot.integer,
+        formatDecimal(shot.decimal),
+        shot.uncertaintyReasons && shot.uncertaintyReasons.length > 0 ? "Oui" : "Non"
+      );
+    });
+    while (row.length < header.length) row.push("");
+    rows.push(row);
+  });
+
+  const csv = `\uFEFF${rows.map((row) => row.map(escapeCsvField).join(";")).join("\r\n")}`;
+  const exportedAt = new Date();
+  const filename = `carton-historique-${exportedAt.toISOString().slice(0, 10)}.csv`;
+  if (!downloadExportFile(csv, filename, "text/csv;charset=utf-8")) return;
+
+  showToast(`${state.savedSeries.length} série(s) exportée(s) en CSV.`);
+}
+
+function downloadExportFile(contents, filename, mimeType) {
   let downloadUrl = null;
   const link = document.createElement("a");
 
   try {
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
+    const blob = new Blob([contents], { type: mimeType });
     downloadUrl = URL.createObjectURL(blob);
     link.href = downloadUrl;
-    link.download = `carton-historique-${exportedAt.toISOString().slice(0, 10)}.json`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
   } catch (error) {
     showToast(`Impossible d’exporter l’historique : ${error.message}`);
-    return;
+    return false;
   } finally {
     link.remove();
     if (downloadUrl) window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
   }
 
-  showToast(`${state.savedSeries.length} série(s) exportée(s).`);
+  return true;
 }
 
 function stopCameraStream(stream) {
@@ -1597,6 +1711,7 @@ elements.clearButton.addEventListener("click", () => {
 });
 elements.saveSeries.addEventListener("click", saveCurrentSeries);
 elements.exportSavedSeries.addEventListener("click", exportSavedSeries);
+elements.exportSavedSeriesCsv.addEventListener("click", exportSavedSeriesCsv);
 
 window.addEventListener("resize", () => {
   const target = activeTarget();
