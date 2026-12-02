@@ -6,6 +6,9 @@ const RING_WIDTH_MM = 8;
 const PELLET_RADIUS_MM = 2.25;
 const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
 const UNCERTAINTY_BAND_MM = 0.75;
+const MAX_AUTO_DETECTED_SHOTS = 10;
+const MAX_SPLIT_SHOTS_PER_COMPONENT = 3;
+const TOUCH_POINTER_OFFSET_PX = 48;
 const SAVED_SERIES_KEY = "carton.saved-series.v1";
 
 const state = {
@@ -13,6 +16,7 @@ const state = {
   activeId: null,
   mode: "center",
   cursorPoint: null,
+  touchPlacement: null,
   cropMode: false,
   cropSelection: null,
   cropDragStart: null,
@@ -321,14 +325,35 @@ function detectImpactComponents(target, image, geometry) {
       area: tail,
       centerX: sumX / tail,
       centerY: sumY / tail,
+      boxWidth,
+      boxHeight,
+      density: tail / (boxWidth * boxHeight),
       pixels: Array.from(queue.subarray(0, tail))
     });
   }
 
   const shots = [];
   let mergedCount = 0;
-  components.forEach((component) => {
+  let ignoredCount = 0;
+  const candidates = components.map((component) => {
     const estimatedCount = Math.max(1, Math.round(component.area / (expectedHoleArea * 0.9)));
+    const aspectRatio = Math.max(component.boxWidth / component.boxHeight, component.boxHeight / component.boxWidth);
+    if (estimatedCount > MAX_SPLIT_SHOTS_PER_COMPONENT || aspectRatio > (estimatedCount === 1 ? 2.5 : 4)) {
+      ignoredCount += 1;
+      return null;
+    }
+    return {
+      component,
+      estimatedCount,
+      confidence: component.density / Math.sqrt(aspectRatio)
+    };
+  }).filter(Boolean).sort((a, b) => b.confidence - a.confidence);
+
+  candidates.forEach(({ component, estimatedCount }) => {
+    if (shots.length + estimatedCount > MAX_AUTO_DETECTED_SHOTS) {
+      ignoredCount += 1;
+      return;
+    }
     if (estimatedCount > 1) mergedCount += 1;
     shots.push(...splitImpactComponent(component, estimatedCount, width, scaleX, scaleY));
   });
@@ -336,7 +361,8 @@ function detectImpactComponents(target, image, geometry) {
   return {
     shots,
     componentCount: components.length,
-    mergedCount
+    mergedCount,
+    ignoredCount
   };
 }
 
@@ -425,14 +451,17 @@ async function analyzeTarget() {
     state.cursorPoint = null;
     const zones = detections.componentCount;
     const shots = detections.shots.length;
+    const ignoredWarning = detections.ignoredCount
+      ? ` ${detections.ignoredCount} zones trop grandes ou peu plausibles ont été écartées ; ajoutez manuellement tout impact manquant.`
+      : "";
     const mergedWarning = detections.mergedCount === 1
       ? "1 zone étendue a été séparée approximativement en plusieurs impacts."
       : `${detections.mergedCount} zones étendues ont été séparées approximativement en plusieurs impacts.`;
     target.analysisNote = shots === 0
-      ? "Cible calibrée, mais aucun impact clair n’a été repéré. Ajoutez les tirs manuellement."
+      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. Ajoutez les tirs manuellement.${ignoredWarning}`
       : detections.mergedCount > 0
-        ? `${shots} repères proposés à partir de ${zones} zones claires. ${mergedWarning} Vérifiez le nombre réel de tirs et corrigez les marqueurs avant d’enregistrer.`
-        : `${shots} repères proposés à partir de ${zones} zones claires. Vérifiez les marqueurs avant d’enregistrer.`;
+        ? `${shots} repères proposés à partir de ${zones} zones claires. ${mergedWarning} Vérifiez le nombre réel de tirs et corrigez les marqueurs avant d’enregistrer.${ignoredWarning}`
+        : `${shots} repères proposés à partir de ${zones} zones claires. Vérifiez les marqueurs avant d’enregistrer.${ignoredWarning}`;
     showToast(shots
       ? `${shots} impacts proposés ; vérifiez les repères.`
       : "Cible calibrée ; aucun impact clair détecté.");
@@ -734,6 +763,16 @@ function renderCursor(target) {
       class: "overlay-crosshair-center"
     }));
   }
+  if (state.touchPlacement) {
+    const fingerPoint = state.touchPlacement.fingerPoint;
+    cursor.appendChild(svgElement("line", {
+      x1: fingerPoint.x,
+      y1: fingerPoint.y,
+      x2: state.cursorPoint.x,
+      y2: state.cursorPoint.y,
+      class: "overlay-touch-guide"
+    }));
+  }
   elements.overlay.appendChild(cursor);
 }
 
@@ -896,12 +935,16 @@ function renderCalibration(target) {
 
   if (!target.center) {
     elements.stepNumber.textContent = "1";
-    elements.stepTitle.textContent = "Cliquez au centre du carton";
-    elements.stepCopy.textContent = "Visez le centre de la cible, puis cliquez sur « Cercle 1 ».";
+    elements.stepTitle.textContent = "Pointez le centre du carton";
+    elements.stepCopy.textContent = isCoarsePointer()
+      ? "La croix apparaît au-dessus du doigt. Maintenez et glissez pour la placer au centre, puis relâchez."
+      : "Visez le centre de la cible, puis cliquez sur « Cercle 1 ».";
   } else if (!target.outerRadiusPx) {
     elements.stepNumber.textContent = "2";
     elements.stepTitle.textContent = "Calibrez la taille du carton";
-    elements.stepCopy.textContent = "Cliquez sur le bord du cercle 1, ou sur le bord noir du cercle 7 : il sera converti en cercle 1.";
+    elements.stepCopy.textContent = isCoarsePointer()
+      ? "La croix apparaît au-dessus du doigt. Maintenez et glissez pour la placer sur le bord du cercle 1, puis relâchez."
+      : "Cliquez sur le bord du cercle 1, ou sur le bord noir du cercle 7 : il sera converti en cercle 1.";
   } else {
     elements.stepNumber.textContent = "3";
     elements.stepTitle.textContent = state.mode === "center"
@@ -913,10 +956,20 @@ function renderCalibration(target) {
           : "Cliquez au centre de chaque impact";
     elements.stepCopy.textContent = state.mode === "shots"
       ? target.analysisNote
-        ? "Supprimez les repères imprécis et cliquez sur les impacts manquants ; le cercle orange représente un trou de 4,5 mm."
-        : "Le cercle orange représente le trou de 4,5 mm ; s’il touche une ligne, le score supérieur s’applique."
-      : "La croix agrandie facilite le centrage ; cliquez sur le bord du cercle 1.";
+        ? isCoarsePointer()
+          ? "Maintenez et glissez pour placer le cercle orange au centre du trou, puis relâchez. Supprimez les repères imprécis."
+          : "Supprimez les repères imprécis et cliquez sur les impacts manquants ; le cercle orange représente un trou de 4,5 mm."
+        : isCoarsePointer()
+          ? "Le cercle orange apparaît au-dessus du doigt. Maintenez et glissez pour le placer au centre du trou, puis relâchez."
+          : "Le cercle orange représente le trou de 4,5 mm ; s’il touche une ligne, le score supérieur s’applique."
+      : isCoarsePointer()
+        ? "La croix apparaît au-dessus du doigt. Maintenez et glissez pour viser le bord du cercle 1, puis relâchez."
+        : "La croix agrandie facilite le centrage ; cliquez sur le bord du cercle 1.";
   }
+}
+
+function isCoarsePointer() {
+  return window.matchMedia("(pointer: coarse)").matches;
 }
 
 function resizeStage(target) {
@@ -1002,12 +1055,51 @@ function render() {
   renderSavedSeries();
 }
 
-function getOverlayPoint(event, target) {
+function getOverlayPoint(event, target, verticalOffsetPx = 0) {
   const rect = elements.overlay.getBoundingClientRect();
   return {
     x: Math.max(0, Math.min(target.width, ((event.clientX - rect.left) / rect.width) * target.width)),
-    y: Math.max(0, Math.min(target.height, ((event.clientY - rect.top) / rect.height) * target.height))
+    y: Math.max(0, Math.min(target.height, ((event.clientY - verticalOffsetPx - rect.top) / rect.height) * target.height))
   };
+}
+
+function commitOverlayPoint(target, point, mode) {
+  state.cursorPoint = point;
+
+  if (mode === "center") {
+    target.center = point;
+    target.outerRadiusPx = null;
+    target.analysisNote = null;
+    state.mode = "radius";
+  } else if (mode === "radius") {
+    let radius = Math.hypot(point.x - target.center.x, point.y - target.center.y);
+    if (radius < target.width * 0.02) {
+      showToast("Le point choisi est trop près du centre. Visez le bord extérieur du cercle 1.");
+      return;
+    }
+    if (elements.image.complete && elements.image.naturalWidth) {
+      try {
+        const geometry = detectTargetGeometry(target, elements.image);
+        if (geometry && Math.abs(radius - geometry.blackRadiusPx) <= geometry.blackRadiusPx * 0.22) {
+          radius = geometry.outerRadiusPx;
+          showToast("Bord du cercle 7 reconnu : calibrage converti au cercle 1.");
+        } else if (!geometry) {
+          showToast("Disque noir non détecté ; le point est interprété comme le cercle 1.");
+        }
+      } catch (error) {
+        showToast(`Détection du cercle 7 impossible : ${error.message}. Le point est interprété comme le cercle 1.`);
+      }
+    }
+    target.outerRadiusPx = radius;
+    target.analysisNote = null;
+    state.mode = "shots";
+  } else {
+    target.shots.push(point);
+    if (target.analysisNote) {
+      target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
+    }
+  }
+  render();
 }
 
 function updateCropSelection(point) {
@@ -1118,48 +1210,29 @@ elements.overlay.addEventListener("pointerdown", (event) => {
     elements.overlay.setPointerCapture(event.pointerId);
     return;
   }
-  const point = getOverlayPoint(event, target);
-  state.cursorPoint = point;
-
-  if (state.mode === "center") {
-    target.center = point;
-    target.outerRadiusPx = null;
-    target.analysisNote = null;
-    state.mode = "radius";
-  } else if (state.mode === "radius") {
-    let radius = Math.hypot(point.x - target.center.x, point.y - target.center.y);
-    if (radius < target.width * 0.02) {
-      showToast("Le point choisi est trop près du centre. Visez le bord extérieur du cercle 1.");
-      return;
-    }
-    if (elements.image.complete && elements.image.naturalWidth) {
-      try {
-        const geometry = detectTargetGeometry(target, elements.image);
-        if (geometry && Math.abs(radius - geometry.blackRadiusPx) <= geometry.blackRadiusPx * 0.22) {
-          radius = geometry.outerRadiusPx;
-          showToast("Bord du cercle 7 reconnu : calibrage converti au cercle 1.");
-        } else if (!geometry) {
-          showToast("Disque noir non détecté ; le point est interprété comme le cercle 1.");
-        }
-      } catch (error) {
-        showToast(`Détection du cercle 7 impossible : ${error.message}. Le point est interprété comme le cercle 1.`);
-      }
-    }
-    target.outerRadiusPx = radius;
-    target.analysisNote = null;
-    state.mode = "shots";
-  } else {
-    target.shots.push(point);
-    if (target.analysisNote) {
-      target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
-    }
+  if (event.pointerType === "touch") {
+    state.touchPlacement = {
+      pointerId: event.pointerId,
+      mode: state.mode,
+      fingerPoint: getOverlayPoint(event, target)
+    };
+    state.cursorPoint = getOverlayPoint(event, target, TOUCH_POINTER_OFFSET_PX);
+    elements.overlay.setPointerCapture(event.pointerId);
+    renderCursor(target);
+    return;
   }
-  render();
+  commitOverlayPoint(target, getOverlayPoint(event, target), state.mode);
 });
 
 elements.overlay.addEventListener("pointermove", (event) => {
   const target = activeTarget();
   if (!target) return;
+  if (state.touchPlacement && event.pointerId === state.touchPlacement.pointerId) {
+    state.touchPlacement.fingerPoint = getOverlayPoint(event, target);
+    state.cursorPoint = getOverlayPoint(event, target, TOUCH_POINTER_OFFSET_PX);
+    renderCursor(target);
+    return;
+  }
   if (state.cropMode && state.cropDragStart) {
     updateCropSelection(getOverlayPoint(event, target));
     renderOverlay(target);
@@ -1170,6 +1243,15 @@ elements.overlay.addEventListener("pointermove", (event) => {
 });
 
 elements.overlay.addEventListener("pointerup", (event) => {
+  if (state.touchPlacement && event.pointerId === state.touchPlacement.pointerId) {
+    const target = activeTarget();
+    const placement = state.touchPlacement;
+    state.touchPlacement = null;
+    if (target) {
+      commitOverlayPoint(target, getOverlayPoint(event, target, TOUCH_POINTER_OFFSET_PX), placement.mode);
+    }
+    return;
+  }
   if (!state.cropMode || !state.cropDragStart) return;
   const target = activeTarget();
   const point = target ? getOverlayPoint(event, target) : null;
@@ -1187,7 +1269,14 @@ elements.overlay.addEventListener("pointerup", (event) => {
   render();
 });
 
-elements.overlay.addEventListener("pointercancel", () => {
+elements.overlay.addEventListener("pointercancel", (event) => {
+  if (state.touchPlacement && event.pointerId === state.touchPlacement.pointerId) {
+    state.touchPlacement = null;
+    state.cursorPoint = null;
+    const cursor = elements.overlay.querySelector(".overlay-cursor");
+    if (cursor) cursor.remove();
+    return;
+  }
   if (!state.cropMode) return;
   state.cropSelection = state.cropPreviousSelection;
   state.cropDragStart = null;
@@ -1196,7 +1285,7 @@ elements.overlay.addEventListener("pointercancel", () => {
 });
 
 elements.overlay.addEventListener("pointerleave", () => {
-  if (state.cropMode) return;
+  if (state.cropMode || state.touchPlacement) return;
   state.cursorPoint = null;
   const cursor = elements.overlay.querySelector(".overlay-cursor");
   if (cursor) cursor.remove();

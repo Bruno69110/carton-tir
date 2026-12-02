@@ -171,6 +171,7 @@ select {
 .overlay-shot-cursor { fill: rgba(231,118,82,.1); stroke: #fff0e8; stroke-width: 1.6; }
 .overlay-crop-selection { fill: rgba(215,237,155,.08); stroke: #d7ed9b; stroke-width: 2; stroke-dasharray: 8 5; pointer-events: none; }
 .overlay-cursor-arms .overlay-crosshair-line { stroke: #fff3e8; }
+.overlay-touch-guide { stroke: #fff3e8; stroke-width: 1.2; stroke-dasharray: 3 2; filter: drop-shadow(0 1px 2px rgba(0,0,0,.8)); pointer-events: none; }
 .overlay-shot-index { fill: #42e5ff; stroke: #10242c; stroke-width: 2.5px; stroke-linejoin: round; paint-order: stroke; font: 800 11px "DM Sans", sans-serif; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .overlay-shot-index-uncertain { fill: #ffd34e; }
 
