@@ -233,8 +233,19 @@ select {
 .score-total-value { font: 700 29px "Manrope", sans-serif; letter-spacing: -1px; }
 .score-divider { height: 1px; margin: 13px 0; background: #e3e9df; }
 .score-decimal-row strong { color: var(--green); font: 700 20px "Manrope", sans-serif; letter-spacing: -.6px; }
+.carton-number-field { display: grid; gap: 5px; margin-top: 12px; color: #6d786f; font-size: 10px; }
+.carton-number-field input { width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: white; color: var(--ink); font: inherit; font-size: 11px; outline-color: #82a64b; }
+.carton-number-field input:disabled { background: #f8f9f6; color: #98a198; }
 .save-series-button { width: 100%; margin-top: 12px; }
 .save-hint { margin: 6px 0 0; color: #929a92; font-size: 9px; text-align: center; }
+.match-panel { margin-top: 14px; padding: 12px; border: 1px solid #e8ebe5; border-radius: 9px; background: #fbfcfa; }
+.match-panel-heading, .match-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.match-panel-heading .eyebrow { margin-bottom: 4px; font-size: 8px; }
+.match-panel-heading h3 { margin: 0; font: 700 13px "Manrope", sans-serif; }
+.match-panel-heading .button { min-height: 31px; padding: 0 9px; font-size: 9px; }
+.match-summary { margin: 9px 0 0; color: #68746a; font-size: 10px; line-height: 1.5; }
+.match-summary.is-over-limit { color: #a35241; font-weight: 700; }
+.match-add-button { width: 100%; margin-top: 9px; }
 .shot-list-heading { margin: 24px 0 10px; display: flex; align-items: center; justify-content: space-between; color: #8a938b; font-size: 8px; font-weight: 700; letter-spacing: 1px; }
 .shot-list-heading span:last-child { font-weight: 500; letter-spacing: 0; }
 .shot-list { min-height: 130px; max-height: 290px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
@@ -255,6 +266,15 @@ select {
 .saved-history-heading .eyebrow { margin-bottom: 4px; font-size: 8px; }
 .saved-history-heading h3 { margin: 0; font: 700 13px "Manrope", sans-serif; }
 .saved-count { min-width: 23px; height: 23px; display: grid; place-items: center; border-radius: 50%; background: #f2f4f0; color: #708071; font-size: 9px; }
+.match-history-heading { margin: 12px 0 5px; color: #6d786f; font-size: 9px; }
+.match-list { max-height: 180px; margin: 0 0 8px; padding: 0; overflow-y: auto; list-style: none; }
+.match-entry { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid #f0f2ef; font-size: 9px; }
+.match-entry-details { min-width: 0; }
+.match-entry-date { display: block; color: #929a92; font-size: 8px; }
+.match-entry-status { display: block; margin-top: 2px; color: #68746a; font-size: 8px; }
+.match-entry-scores { flex: 0 0 auto; color: #38433b; text-align: right; white-space: nowrap; }
+.match-entry-scores strong { display: block; }
+.match-entry-scores span { color: var(--green); font-weight: 700; }
 .saved-history-actions { display: grid; gap: 5px; margin: 0 0 7px; }
 .saved-export-button { width: 100%; }
 .saved-history-actions span { color: #929a92; font-size: 8px; text-align: center; }
@@ -268,6 +288,7 @@ select {
 .saved-entry-scores strong { color: #38433b; font-size: 10px; }
 .saved-entry-scores span { color: var(--green); font-size: 10px; font-weight: 700; }
 .saved-entry-scores small { color: #969e97; font-size: 8px; }
+.saved-entry-match { display: block; margin-top: 3px; color: #68746a; font-size: 8px; }
 .saved-entry-remove { flex: 0 0 23px; }
 
 .how-it-works { display: grid; grid-template-columns: 1.2fr 1fr 1fr 1fr; gap: 15px; align-items: center; margin: 31px 0 25px; padding: 19px 21px; border: 1px solid #e8ebe5; border-radius: 12px; background: rgba(255,255,255,.53); }

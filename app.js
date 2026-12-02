@@ -10,6 +10,7 @@ const MAX_AUTO_DETECTED_SHOTS = 10;
 const MAX_SPLIT_SHOTS_PER_COMPONENT = MAX_AUTO_DETECTED_SHOTS;
 const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
 const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
+const MATCH_SHOT_LIMIT = 60;
 const BULL_MORPHOLOGY_RADIUS = 1;
 const TOUCH_POINTER_OFFSET_PX = 60;
 const MIN_IMAGE_ZOOM = 1;
@@ -33,6 +34,7 @@ const state = {
   toastTimer: null,
   cameraStream: null,
   savedSeries: [],
+  savedMatches: [],
   savedSeriesLoadError: null
 };
 
@@ -78,7 +80,13 @@ const elements = {
   seriesCount: document.getElementById("series-count"),
   integerTotal: document.getElementById("integer-total"),
   decimalTotal: document.getElementById("decimal-total"),
+  cartonNumber: document.getElementById("carton-number"),
   saveSeries: document.getElementById("save-series"),
+  startMatch: document.getElementById("start-match"),
+  matchSummary: document.getElementById("match-summary"),
+  addSeriesToMatch: document.getElementById("add-series-to-match"),
+  savedMatchCount: document.getElementById("saved-match-count"),
+  savedMatchList: document.getElementById("saved-match-list"),
   exportSavedSeries: document.getElementById("export-saved-series"),
   exportSavedSeriesCsv: document.getElementById("export-saved-series-csv"),
   savedCount: document.getElementById("saved-count"),
@@ -643,32 +651,65 @@ function isSavedSeries(value) {
     && Number.isInteger(value.integerTotal)
     && Number.isFinite(value.decimalTotal)
     && Array.isArray(value.shots)
-    && value.shots.every((shot) => Number.isInteger(shot.integer) && Number.isFinite(shot.decimal));
+    && value.shots.every((shot) => Number.isInteger(shot.integer) && Number.isFinite(shot.decimal))
+    && (value.cartonNumber === undefined || typeof value.cartonNumber === "string")
+    && (value.matchId === undefined || typeof value.matchId === "string");
 }
 
-function loadSavedSeries() {
+function isSavedMatch(value) {
+  return value !== null
+    && typeof value === "object"
+    && typeof value.id === "string"
+    && typeof value.date === "string"
+    && Number.isFinite(Date.parse(value.date))
+    && (value.status === "active" || value.status === "completed");
+}
+
+function loadSavedData() {
   try {
     const stored = window.localStorage.getItem(SAVED_SERIES_KEY);
-    if (!stored) return [];
+    if (!stored) return { series: [], matches: [] };
     const parsed = JSON.parse(stored);
-    if (!Array.isArray(parsed) || !parsed.every(isSavedSeries)) {
+    if (Array.isArray(parsed) && parsed.every(isSavedSeries)) {
+      return { series: parsed, matches: [] };
+    }
+    if (parsed?.version !== 2
+      || !Array.isArray(parsed.series)
+      || !parsed.series.every(isSavedSeries)
+      || !Array.isArray(parsed.matches)
+      || !parsed.matches.every(isSavedMatch)) {
       throw new Error("Le format de l’historique est invalide.");
     }
-    return parsed;
+    return { series: parsed.series, matches: parsed.matches };
   } catch (error) {
     state.savedSeriesLoadError = `Impossible de lire l’historique local : ${error.message}`;
-    return [];
+    return { series: [], matches: [] };
   }
 }
 
-function persistSavedSeries(series) {
+function persistSavedData(series, matches) {
   try {
-    window.localStorage.setItem(SAVED_SERIES_KEY, JSON.stringify(series));
+    window.localStorage.setItem(SAVED_SERIES_KEY, JSON.stringify({ version: 2, series, matches }));
     return true;
   } catch (error) {
-    showToast(`Impossible d’enregistrer la série dans ce navigateur : ${error.message}`);
+    showToast(`Impossible d’enregistrer les résultats dans ce navigateur : ${error.message}`);
     return false;
   }
+}
+
+function activeSavedMatch() {
+  return state.savedMatches.find((match) => match.status === "active") || null;
+}
+
+function matchTotals(match) {
+  const series = state.savedSeries.filter((item) => item.matchId === match.id);
+  const shots = series.flatMap((item) => item.shots);
+  return {
+    seriesCount: series.length,
+    shotCount: shots.length,
+    integerTotal: shots.reduce((total, shot) => total + shot.integer, 0),
+    decimalTotal: Math.round(shots.reduce((total, shot) => total + shot.decimal, 0) * 10) / 10
+  };
 }
 
 function renderSavedSeries() {
@@ -693,7 +734,9 @@ function renderSavedSeries() {
     details.className = "saved-entry-details";
     const name = document.createElement("strong");
     name.className = "saved-entry-name";
-    name.textContent = series.targetName;
+    name.textContent = series.cartonNumber
+      ? `N° ${series.cartonNumber} · ${series.targetName}`
+      : series.targetName;
     const date = document.createElement("span");
     date.className = "saved-entry-date";
     date.textContent = new Date(series.date).toLocaleString("fr-FR", {
@@ -701,6 +744,13 @@ function renderSavedSeries() {
       timeStyle: "short"
     });
     details.append(name, date);
+    const assignedMatch = state.savedMatches.find((match) => match.id === series.matchId);
+    if (assignedMatch) {
+      const matchLabel = document.createElement("span");
+      matchLabel.className = "saved-entry-match";
+      matchLabel.textContent = `Match du ${new Date(assignedMatch.date).toLocaleDateString("fr-FR")}`;
+      details.appendChild(matchLabel);
+    }
 
     const scores = document.createElement("div");
     scores.className = "saved-entry-scores";
@@ -719,10 +769,14 @@ function renderSavedSeries() {
     remove.textContent = "×";
     remove.addEventListener("click", () => {
       if (!window.confirm(`Supprimer la série « ${series.targetName} » enregistrée le ${date.textContent} ?`)) return;
-      const updated = state.savedSeries.filter((item) => item.id !== series.id);
-      if (persistSavedSeries(updated)) {
-        state.savedSeries = updated;
+      const updatedSeries = state.savedSeries.filter((item) => item.id !== series.id);
+      const updatedMatches = state.savedMatches.filter((match) =>
+        match.status === "active" || updatedSeries.some((item) => item.matchId === match.id));
+      if (persistSavedData(updatedSeries, updatedMatches)) {
+        state.savedSeries = updatedSeries;
+        state.savedMatches = updatedMatches;
         renderSavedSeries();
+        renderSavedMatches();
       }
     });
 
@@ -731,24 +785,142 @@ function renderSavedSeries() {
   });
 }
 
+function renderSavedMatches() {
+  const activeMatch = activeSavedMatch();
+  const target = activeTarget();
+  elements.startMatch.textContent = activeMatch ? "Nouveau match" : "Démarrer un match";
+  elements.startMatch.disabled = state.cropMode || state.analysisBusy;
+  elements.addSeriesToMatch.disabled = !activeMatch
+    || !target
+    || target.shots.length === 0
+    || state.cropMode
+    || state.analysisBusy;
+
+  if (!activeMatch) {
+    elements.matchSummary.textContent = "Aucun match en cours. Les séries enregistrées seules restent indépendantes.";
+    elements.matchSummary.classList.remove("is-over-limit");
+  } else {
+    const totals = matchTotals(activeMatch);
+    const countLabel = `${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs`;
+    const totalLabel = `${totals.integerTotal} pts (${formatDecimal(totals.decimalTotal)})`;
+    if (totals.shotCount > MATCH_SHOT_LIMIT) {
+      elements.matchSummary.textContent = `Match en cours · ${countLabel} · ${totalLabel} · dépassement de ${totals.shotCount - MATCH_SHOT_LIMIT} plomb(s).`;
+      elements.matchSummary.classList.add("is-over-limit");
+    } else {
+      const completionLabel = totals.shotCount === MATCH_SHOT_LIMIT ? " · objectif atteint" : "";
+      elements.matchSummary.textContent = `Match en cours · ${countLabel} · ${totalLabel} · ${totals.seriesCount} carton(s)${completionLabel}.`;
+      elements.matchSummary.classList.remove("is-over-limit");
+    }
+  }
+
+  elements.savedMatchCount.textContent = String(state.savedMatches.length);
+  elements.savedMatchList.replaceChildren();
+  if (state.savedMatches.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "saved-list-empty";
+    empty.textContent = "Aucun match enregistré.";
+    elements.savedMatchList.appendChild(empty);
+    return;
+  }
+
+  state.savedMatches.forEach((match) => {
+    const totals = matchTotals(match);
+    const row = document.createElement("li");
+    row.className = "match-entry";
+    const details = document.createElement("div");
+    details.className = "match-entry-details";
+    const date = document.createElement("span");
+    date.className = "match-entry-date";
+    date.textContent = new Date(match.date).toLocaleString("fr-FR", {
+      dateStyle: "short",
+      timeStyle: "short"
+    });
+    const status = document.createElement("span");
+    status.className = "match-entry-status";
+    status.textContent = match.status === "active" ? "En cours" : "Terminé";
+    details.append(date, status);
+
+    const scores = document.createElement("span");
+    scores.className = "match-entry-scores";
+    const integer = document.createElement("strong");
+    integer.textContent = `${totals.integerTotal} pts · ${totals.shotCount}/${MATCH_SHOT_LIMIT}`;
+    const decimal = document.createElement("span");
+    decimal.textContent = formatDecimal(totals.decimalTotal);
+    scores.append(integer, decimal);
+    row.append(details, scores);
+    elements.savedMatchList.appendChild(row);
+  });
+}
+
+function createSavedSeries(target, matchId) {
+  const shots = scoresFor(target);
+  const cartonNumber = typeof target.cartonNumber === "string" ? target.cartonNumber.trim() : "";
+  return {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    date: new Date().toISOString(),
+    targetName: target.name,
+    ...(cartonNumber ? { cartonNumber } : {}),
+    integerTotal: shots.reduce((total, shot) => total + shot.integer, 0),
+    decimalTotal: Math.round(shots.reduce((total, shot) => total + shot.decimal, 0) * 10) / 10,
+    shots,
+    ...(matchId ? { matchId } : {})
+  };
+}
+
+function startNewMatch() {
+  const activeMatch = activeSavedMatch();
+  let matches = state.savedMatches;
+  if (activeMatch) {
+    const totals = matchTotals(activeMatch);
+    if (totals.shotCount > 0 && totals.shotCount < MATCH_SHOT_LIMIT
+      && !window.confirm(`Le match actuel compte ${totals.shotCount} plomb(s). Le terminer et en démarrer un nouveau ?`)) {
+      return;
+    }
+    matches = state.savedMatches.filter((match) => match.id !== activeMatch.id);
+    if (totals.shotCount > 0) {
+      matches = [{ ...activeMatch, status: "completed" }, ...matches];
+    }
+  }
+
+  const nextMatch = {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    date: new Date().toISOString(),
+    status: "active"
+  };
+  const updatedMatches = [nextMatch, ...matches];
+  if (!persistSavedData(state.savedSeries, updatedMatches)) return;
+  state.savedMatches = updatedMatches;
+  renderSavedMatches();
+  renderSavedSeries();
+  showToast("Nouveau match de 60 plombs démarré.");
+}
+
 function saveCurrentSeries() {
   const target = activeTarget();
   if (!target || target.shots.length === 0) return;
 
-  const shots = scoresFor(target);
-  const series = {
-    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-    date: new Date().toISOString(),
-    targetName: target.name,
-    integerTotal: shots.reduce((total, shot) => total + shot.integer, 0),
-    decimalTotal: Math.round(shots.reduce((total, shot) => total + shot.decimal, 0) * 10) / 10,
-    shots
-  };
-  const updated = [series, ...state.savedSeries];
-  if (!persistSavedSeries(updated)) return;
-  state.savedSeries = updated;
+  const series = createSavedSeries(target, null);
+  const updatedSeries = [series, ...state.savedSeries];
+  if (!persistSavedData(updatedSeries, state.savedMatches)) return;
+  state.savedSeries = updatedSeries;
   renderSavedSeries();
+  renderSavedMatches();
   showToast("Série enregistrée sur cet appareil.");
+}
+
+function addSeriesToActiveMatch() {
+  const target = activeTarget();
+  const match = activeSavedMatch();
+  if (!target || target.shots.length === 0 || !match) return;
+
+  const series = createSavedSeries(target, match.id);
+  const updatedSeries = [series, ...state.savedSeries];
+  if (!persistSavedData(updatedSeries, state.savedMatches)) return;
+  state.savedSeries = updatedSeries;
+  renderSavedSeries();
+  renderSavedMatches();
+  const totals = matchTotals(match);
+  showToast(`Série ajoutée au match : ${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs.`);
 }
 
 function exportSavedSeries() {
@@ -757,9 +929,10 @@ function exportSavedSeries() {
   const exportedAt = new Date();
   const exportData = {
     format: "carton.saved-series",
-    version: 1,
+    version: 2,
     exportedAt: exportedAt.toISOString(),
-    series: state.savedSeries
+    series: state.savedSeries,
+    matches: state.savedMatches
   };
   if (!downloadExportFile(
     JSON.stringify(exportData, null, 2),
@@ -781,7 +954,7 @@ function exportSavedSeriesCsv() {
     (maximum, series) => Math.max(maximum, series.shots.length),
     0
   );
-  const header = ["Date", "Nom du carton", "Total entier", "Total décimal", "Nombre de tirs"];
+  const header = ["Date", "Match", "N° carton", "Nom du carton", "Total entier", "Total décimal", "Nombre de tirs"];
   for (let shotIndex = 0; shotIndex < maxShotCount; shotIndex += 1) {
     const shotNumber = shotIndex + 1;
     header.push(`Tir ${shotNumber} entier`, `Tir ${shotNumber} décimal`, `Tir ${shotNumber} à vérifier`);
@@ -789,8 +962,11 @@ function exportSavedSeriesCsv() {
 
   const rows = [header];
   state.savedSeries.forEach((series) => {
+    const match = state.savedMatches.find((item) => item.id === series.matchId);
     const row = [
       new Date(series.date).toLocaleString("fr-FR"),
+      match ? new Date(match.date).toLocaleDateString("fr-FR") : "Entraînement",
+      series.cartonNumber || "",
       series.targetName,
       series.integerTotal,
       formatDecimal(series.decimalTotal),
@@ -1277,6 +1453,8 @@ function render() {
   elements.targetSelect.disabled = state.targets.length === 0 || state.cropMode || state.analysisBusy;
 
   const hasTarget = Boolean(target);
+  elements.cartonNumber.value = target && target.cartonNumber ? target.cartonNumber : "";
+  elements.cartonNumber.disabled = !target || state.cropMode || state.analysisBusy;
   elements.analysisNote.hidden = !target || !target.analysisNote;
   elements.analysisNote.textContent = target && target.analysisNote ? target.analysisNote : "";
   elements.emptyState.hidden = hasTarget;
@@ -1330,6 +1508,7 @@ function render() {
   renderCalibration(target);
   renderShotList(target);
   renderSavedSeries();
+  renderSavedMatches();
 }
 
 function renderImageZoom(target) {
@@ -1493,9 +1672,15 @@ async function applyCrop() {
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.94));
   if (!blob) throw new Error("Le navigateur n’a pas pu créer l’image recadrée.");
   const name = target.name.replace(/\.[^.]+$/, "");
+  const cartonNumber = target.cartonNumber || "";
   const file = new File([blob], `${name}-recadre.jpg`, { type: "image/jpeg" });
   cancelCropMode();
   await addFiles([file]);
+  const croppedTarget = activeTarget();
+  if (croppedTarget) {
+    croppedTarget.cartonNumber = cartonNumber;
+    render();
+  }
 }
 
 elements.overlay.addEventListener("pointerdown", (event) => {
@@ -1621,6 +1806,7 @@ async function addFiles(files) {
       url,
       width: image.naturalWidth,
       height: image.naturalHeight,
+      cartonNumber: "",
       center: null,
       outerRadiusPx: null,
       shots: [],
@@ -1676,6 +1862,11 @@ elements.targetSelect.addEventListener("change", () => {
   render();
 });
 
+elements.cartonNumber.addEventListener("input", () => {
+  const target = activeTarget();
+  if (target) target.cartonNumber = elements.cartonNumber.value;
+});
+
 elements.zoomOut.addEventListener("click", () => changeImageZoom(-IMAGE_ZOOM_STEP));
 elements.zoomIn.addEventListener("click", () => changeImageZoom(IMAGE_ZOOM_STEP));
 elements.zoomReset.addEventListener("click", () => {
@@ -1715,6 +1906,8 @@ elements.clearButton.addEventListener("click", () => {
   }
 });
 elements.saveSeries.addEventListener("click", saveCurrentSeries);
+elements.startMatch.addEventListener("click", startNewMatch);
+elements.addSeriesToMatch.addEventListener("click", addSeriesToActiveMatch);
 elements.exportSavedSeries.addEventListener("click", exportSavedSeries);
 elements.exportSavedSeriesCsv.addEventListener("click", exportSavedSeriesCsv);
 
@@ -1723,7 +1916,9 @@ window.addEventListener("resize", () => {
   if (target) resizeStage(target);
 });
 
-state.savedSeries = loadSavedSeries();
+const savedData = loadSavedData();
+state.savedSeries = savedData.series;
+state.savedMatches = savedData.matches;
 render();
 if (state.savedSeriesLoadError) showToast(state.savedSeriesLoadError);
 

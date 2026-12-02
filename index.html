@@ -134,8 +134,23 @@
               <strong id="decimal-total">—</strong>
             </div>
           </div>
+          <label class="carton-number-field" for="carton-number">
+            <span>Numéro imprimé sur le carton (facultatif)</span>
+            <input id="carton-number" type="text" inputmode="numeric" autocomplete="off" maxlength="20" placeholder="Ex. 01" disabled>
+          </label>
           <button class="button button-dark save-series-button" id="save-series" type="button" disabled>Enregistrer la série</button>
-          <p class="save-hint">Enregistrée sur cet appareil, sans la photo.</p>
+          <p class="save-hint">Le numéro saisi et le score sont conservés ici, sans la photo.</p>
+          <section class="match-panel" aria-label="Match de 60 plombs">
+            <div class="match-panel-heading">
+              <div>
+                <p class="eyebrow">MATCH</p>
+                <h3>Match de 60 plombs</h3>
+              </div>
+              <button class="button button-light" id="start-match" type="button">Démarrer</button>
+            </div>
+            <p class="match-summary" id="match-summary" role="status" aria-live="polite">Aucun match en cours.</p>
+            <button class="button button-dark match-add-button" id="add-series-to-match" type="button" disabled>Ajouter cette série au match</button>
+          </section>
           <div class="shot-list-heading">
             <span>IMPACTS POINTÉS</span>
             <span id="shot-list-hint">—</span>
@@ -155,10 +170,17 @@
               </div>
               <span class="saved-count" id="saved-count">0</span>
             </div>
+            <div class="match-history-heading">
+              <strong>Matchs enregistrés</strong>
+              <span class="saved-count" id="saved-match-count">0</span>
+            </div>
+            <ol class="match-list" id="saved-match-list">
+              <li class="saved-list-empty">Aucun match enregistré.</li>
+            </ol>
             <div class="saved-history-actions">
               <button class="button button-light saved-export-button" id="export-saved-series" type="button" disabled>Exporter la sauvegarde (JSON)</button>
               <button class="button button-light saved-export-button" id="export-saved-series-csv" type="button" disabled>Exporter pour Excel (CSV)</button>
-              <span>Les exports ne contiennent pas les photos.</span>
+              <span>Les exports et matchs conservent les scores, pas les photos.</span>
             </div>
             <ol class="saved-list" id="saved-list">
               <li class="saved-list-empty">Aucune série enregistrée.</li>
