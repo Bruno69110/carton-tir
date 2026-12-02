@@ -41,6 +41,13 @@ const state = {
 const elements = {
   imagePicker: document.getElementById("image-picker"),
   cameraPicker: document.getElementById("camera-picker"),
+  numberRangeDialog: document.getElementById("number-range-dialog"),
+  numberRangeForm: document.getElementById("number-range-form"),
+  numberRangeCopy: document.getElementById("number-range-copy"),
+  numberRangeFirst: document.getElementById("number-range-first"),
+  numberRangeLast: document.getElementById("number-range-last"),
+  numberRangeError: document.getElementById("number-range-error"),
+  skipNumberRange: document.getElementById("skip-number-range"),
   addImages: document.getElementById("add-images"),
   takePhoto: document.getElementById("take-photo"),
   cameraDialog: document.getElementById("camera-dialog"),
@@ -98,6 +105,10 @@ const elements = {
 
 function activeTarget() {
   return state.targets.find((target) => target.id === state.activeId) || null;
+}
+
+function targetDisplayName(target) {
+  return target.cartonNumber ? `N° ${target.cartonNumber} · ${target.name}` : target.name;
 }
 
 function formatDecimal(value) {
@@ -1440,7 +1451,7 @@ function render() {
   state.targets.forEach((item, index) => {
     const option = document.createElement("option");
     option.value = String(item.id);
-    option.textContent = `${index + 1}. ${item.name}`;
+    option.textContent = `${index + 1}. ${targetDisplayName(item)}`;
     option.selected = item.id === state.activeId;
     elements.targetSelect.appendChild(option);
   });
@@ -1465,7 +1476,7 @@ function render() {
     elements.overlay.setAttribute("hidden", "");
   }
   elements.stage.classList.toggle("empty", !hasTarget);
-  elements.imageName.textContent = target ? target.name : "Aucune image sélectionnée";
+  elements.imageName.textContent = target ? targetDisplayName(target) : "Aucune image sélectionnée";
   elements.imageDimensions.textContent = target ? `${target.width} × ${target.height} px` : "";
 
   if (target) {
@@ -1827,10 +1838,71 @@ async function addFiles(files) {
     state.mode = "center";
     state.cursorPoint = null;
     render();
+    if (validTargets.length > 1) {
+      const range = await requestCartonNumberRange(validTargets);
+      if (range) {
+        validTargets.forEach((target, index) => {
+          target.cartonNumber = String(range.first + index).padStart(range.paddingWidth, "0");
+        });
+        render();
+        showToast(`Numéros ${validTargets[0].cartonNumber} à ${validTargets[validTargets.length - 1].cartonNumber} attribués.`);
+      }
+    }
   }
   if (validTargets.length !== imageFiles.length) {
     showToast("Au moins une image n’a pas pu être ouverte. Essayez un fichier JPG ou PNG.");
   }
+}
+
+function requestCartonNumberRange(targets) {
+  elements.numberRangeCopy.textContent = `${targets.length} images ont été ajoutées. Si les cartons se suivent, indiquez les numéros des deux extrémités ; ils seront attribués dans l’ordre des fichiers. L’intervalle doit contenir exactement ${targets.length} numéros.`;
+  elements.numberRangeFirst.value = "";
+  elements.numberRangeLast.value = "";
+  elements.numberRangeError.textContent = "";
+
+  return new Promise((resolve) => {
+    let selectedRange = null;
+    const handleClose = () => {
+      elements.numberRangeForm.removeEventListener("submit", handleSubmit);
+      elements.skipNumberRange.removeEventListener("click", handleSkip);
+      resolve(elements.numberRangeDialog.returnValue === "assign" ? selectedRange : null);
+    };
+    const handleSubmit = (event) => {
+      event.preventDefault();
+      const firstText = elements.numberRangeFirst.value.trim();
+      const lastText = elements.numberRangeLast.value.trim();
+      if (!/^\d+$/.test(firstText) || !/^\d+$/.test(lastText)) {
+        elements.numberRangeError.textContent = "Saisissez les deux numéros en chiffres, ou choisissez la saisie manuelle.";
+        return;
+      }
+
+      const first = Number(firstText);
+      const last = Number(lastText);
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last < first) {
+        elements.numberRangeError.textContent = "Le numéro du dernier carton doit être supérieur ou égal au premier.";
+        return;
+      }
+      if (last - first + 1 !== targets.length) {
+        elements.numberRangeError.textContent = `Cet intervalle doit couvrir exactement ${targets.length} cartons. Vérifiez les numéros ou choisissez la saisie manuelle.`;
+        return;
+      }
+
+      const hasLeadingZero = firstText.length > String(first).length
+        || lastText.length > String(last).length;
+      selectedRange = {
+        first,
+        paddingWidth: hasLeadingZero ? Math.max(firstText.length, lastText.length) : 0
+      };
+      elements.numberRangeDialog.close("assign");
+    };
+    const handleSkip = () => elements.numberRangeDialog.close("manual");
+
+    elements.numberRangeDialog.returnValue = "";
+    elements.numberRangeForm.addEventListener("submit", handleSubmit);
+    elements.skipNumberRange.addEventListener("click", handleSkip);
+    elements.numberRangeDialog.addEventListener("close", handleClose, { once: true });
+    elements.numberRangeDialog.showModal();
+  });
 }
 
 document.getElementById("empty-import").addEventListener("click", () => elements.imagePicker.click());
@@ -1864,7 +1936,12 @@ elements.targetSelect.addEventListener("change", () => {
 
 elements.cartonNumber.addEventListener("input", () => {
   const target = activeTarget();
-  if (target) target.cartonNumber = elements.cartonNumber.value;
+  if (!target) return;
+  target.cartonNumber = elements.cartonNumber.value;
+  elements.imageName.textContent = targetDisplayName(target);
+  const option = Array.from(elements.targetSelect.options)
+    .find((item) => item.value === String(target.id));
+  if (option) option.textContent = `${state.targets.indexOf(target) + 1}. ${targetDisplayName(target)}`;
 });
 
 elements.zoomOut.addEventListener("click", () => changeImageZoom(-IMAGE_ZOOM_STEP));

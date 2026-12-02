@@ -15,7 +15,7 @@ L’hébergement ne reçoit que les fichiers de l’application. Les photos sont
 
 ## Utilisation
 
-1. Importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton).
+1. Importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton). Pour un lot de plusieurs images, saisir le numéro du premier et du dernier carton : si l’intervalle correspond exactement au nombre d’images, les numéros consécutifs sont attribués dans l’ordre des fichiers. Il est aussi possible de passer cette étape et de saisir les numéros manuellement.
 2. Facultatif : sélectionner « Recadrer ». Le cadre bleu indique la zone proposée autour du disque noir central ; glisser sur l’image permet de dessiner une autre zone. « Créer le recadrage » ajoute une nouvelle image et conserve l’original.
 3. Utiliser les boutons − et + sur la photo pour zoomer uniquement l’image et les repères ; toucher le pourcentage pour revenir à 100 %. Le recadrage automatique peut d’abord recentrer la cible.
 4. Facultatif : cliquer sur « Analyser » pour estimer le centre et la taille de la cible, puis repérer les trous par contraste local : sombres sur le papier, clairs dans le disque noir. Les grandes zones peuvent être réparties approximativement en plusieurs repères ; vérifier les positions et le nombre, puis corriger manuellement si nécessaire.

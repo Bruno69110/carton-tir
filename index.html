@@ -235,6 +235,30 @@
         </div>
       </div>
     </dialog>
+    <dialog class="camera-dialog number-range-dialog" id="number-range-dialog" aria-labelledby="number-range-title">
+      <form class="camera-dialog-content" id="number-range-form" novalidate>
+        <div class="camera-dialog-header">
+          <div>
+            <p class="eyebrow">NUMÉROTATION DU LOT</p>
+            <h2 id="number-range-title">Cartons consécutifs ?</h2>
+          </div>
+        </div>
+        <p class="number-range-copy" id="number-range-copy"></p>
+        <div class="number-range-fields">
+          <label for="number-range-first">N° du premier carton
+            <input id="number-range-first" type="text" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Ex. 01">
+          </label>
+          <label for="number-range-last">N° du dernier carton
+            <input id="number-range-last" type="text" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Ex. 04">
+          </label>
+        </div>
+        <p class="number-range-error" id="number-range-error" role="alert" aria-live="polite"></p>
+        <div class="camera-actions">
+          <button class="button button-light" id="skip-number-range" type="button">Saisir manuellement</button>
+          <button class="button button-dark" type="submit">Attribuer les numéros</button>
+        </div>
+      </form>
+    </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <script>
