@@ -255,6 +255,9 @@ select {
 .saved-history-heading .eyebrow { margin-bottom: 4px; font-size: 8px; }
 .saved-history-heading h3 { margin: 0; font: 700 13px "Manrope", sans-serif; }
 .saved-count { min-width: 23px; height: 23px; display: grid; place-items: center; border-radius: 50%; background: #f2f4f0; color: #708071; font-size: 9px; }
+.saved-history-actions { display: grid; gap: 5px; margin: 0 0 7px; }
+.saved-export-button { width: 100%; }
+.saved-history-actions span { color: #929a92; font-size: 8px; text-align: center; }
 .saved-list { max-height: 250px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .saved-list-empty { padding: 12px 0; color: #a0a8a0; text-align: center; font-size: 9px; }
 .saved-entry { display: flex; align-items: center; gap: 7px; padding: 9px 0; border-bottom: 1px solid #f0f2ef; }

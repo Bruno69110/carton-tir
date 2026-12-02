@@ -78,6 +78,7 @@ const elements = {
   integerTotal: document.getElementById("integer-total"),
   decimalTotal: document.getElementById("decimal-total"),
   saveSeries: document.getElementById("save-series"),
+  exportSavedSeries: document.getElementById("export-saved-series"),
   savedCount: document.getElementById("saved-count"),
   savedList: document.getElementById("saved-list"),
   shotListHint: document.getElementById("shot-list-hint"),
@@ -609,6 +610,7 @@ function persistSavedSeries(series) {
 
 function renderSavedSeries() {
   elements.savedCount.textContent = String(state.savedSeries.length);
+  elements.exportSavedSeries.disabled = state.savedSeries.length === 0;
   elements.savedList.replaceChildren();
 
   if (state.savedSeries.length === 0) {
@@ -683,6 +685,37 @@ function saveCurrentSeries() {
   state.savedSeries = updated;
   renderSavedSeries();
   showToast("Série enregistrée sur cet appareil.");
+}
+
+function exportSavedSeries() {
+  if (state.savedSeries.length === 0) return;
+
+  const exportedAt = new Date();
+  const exportData = {
+    format: "carton.saved-series",
+    version: 1,
+    exportedAt: exportedAt.toISOString(),
+    series: state.savedSeries
+  };
+  let downloadUrl = null;
+  const link = document.createElement("a");
+
+  try {
+    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
+    downloadUrl = URL.createObjectURL(blob);
+    link.href = downloadUrl;
+    link.download = `carton-historique-${exportedAt.toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+  } catch (error) {
+    showToast(`Impossible d’exporter l’historique : ${error.message}`);
+    return;
+  } finally {
+    link.remove();
+    if (downloadUrl) window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+  }
+
+  showToast(`${state.savedSeries.length} série(s) exportée(s).`);
 }
 
 function stopCameraStream(stream) {
@@ -1563,6 +1596,7 @@ elements.clearButton.addEventListener("click", () => {
   }
 });
 elements.saveSeries.addEventListener("click", saveCurrentSeries);
+elements.exportSavedSeries.addEventListener("click", exportSavedSeries);
 
 window.addEventListener("resize", () => {
   const target = activeTarget();

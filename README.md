@@ -22,7 +22,8 @@ L’hébergement ne reçoit que les fichiers de l’application. Les photos sont
 5. Si l’analyse ne convient pas, cliquer au centre de la cible, puis sur le bord extérieur du cercle 1. Le bord extérieur noir du cercle 7 peut aussi servir de repère : l’application le convertit en cercle 1 quand elle reconnaît le disque noir.
 6. Sélectionner « Impacts » et cliquer au centre de chaque impact ; le curseur circulaire représente un diamètre de 4,5 mm à l’échelle du carton.
 7. Consulter les points entiers et décimaux, puis cliquer sur « Enregistrer la série » pour la conserver sur cet appareil.
-8. Supprimer un impact avec « × » ou une série de l’historique avec son bouton de suppression.
+8. Dans l’historique, cliquer sur « Exporter l’historique » pour télécharger un fichier JSON contenant toutes les séries enregistrées, leurs dates et leurs scores. Le fichier ne contient pas les photos ni les coordonnées des impacts ; conservez-en une copie dans un emplacement de votre choix.
+9. Supprimer un impact avec « × » ou une série de l’historique avec son bouton de suppression.
 
 Sur téléphone, le repère de pointage apparaît au-dessus du doigt. Maintenir le doigt, glisser pour ajuster le repère, puis le relâcher pour valider.
 
