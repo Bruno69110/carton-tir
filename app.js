@@ -8,6 +8,8 @@ const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
 const UNCERTAINTY_BAND_MM = 0.75;
 const MAX_AUTO_DETECTED_SHOTS = 10;
 const MAX_SPLIT_SHOTS_PER_COMPONENT = 3;
+const MIN_BULL_IMPACT_LUMINANCE = 72;
+const BULL_MORPHOLOGY_RADIUS = 1;
 const TOUCH_POINTER_OFFSET_PX = 48;
 const MIN_IMAGE_ZOOM = 1;
 const MAX_IMAGE_ZOOM = 4;
@@ -56,6 +58,7 @@ const elements = {
   zoomReset: document.getElementById("zoom-reset"),
   imageName: document.getElementById("image-name"),
   imageDimensions: document.getElementById("image-dimensions"),
+  groupCenterHelp: document.getElementById("group-center-help"),
   stepNumber: document.getElementById("step-number"),
   stepTitle: document.getElementById("step-title"),
   stepCopy: document.getElementById("step-copy"),
@@ -258,6 +261,7 @@ function detectImpactComponents(target, image, geometry) {
   const centerY = geometry.center.y * scaleY;
   const radiusX = geometry.outerRadiusPx * scaleX * 1.04;
   const radiusY = geometry.outerRadiusPx * scaleY * 1.04;
+  const blackRadius = geometry.blackRadiusPx * scaleX;
   const pixelsPerMm = (geometry.outerRadiusPx / OUTER_RING_RADIUS_MM) * scaleX;
   const expectedHoleRadius = PELLET_RADIUS_MM * pixelsPerMm;
   const expectedHoleArea = Math.PI * expectedHoleRadius ** 2;
@@ -267,20 +271,78 @@ function detectImpactComponents(target, image, geometry) {
   const queue = new Int32Array(pixelCount);
   const components = [];
 
-  function isWhiteTargetPixel(index) {
+  function isImpactPixel(index) {
     const x = index % width;
     const y = Math.floor(index / width);
     const dx = (x - centerX) / radiusX;
     const dy = (y - centerY) / radiusY;
     if (dx * dx + dy * dy > 1) return false;
     const offset = index * 4;
-    return Math.min(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 175;
+    const red = pixels[offset];
+    const green = pixels[offset + 1];
+    const blue = pixels[offset + 2];
+    const insideBlackBull = (x - centerX) ** 2 + (y - centerY) ** 2 <= (blackRadius * 1.08) ** 2;
+    const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
+    return insideBlackBull
+      ? luminance > MIN_BULL_IMPACT_LUMINANCE
+      : Math.min(red, green, blue) > 175;
+  }
+
+  const candidateMask = new Uint8Array(pixelCount);
+  for (let index = 0; index < pixelCount; index += 1) {
+    if (isImpactPixel(index)) candidateMask[index] = 1;
+  }
+
+  const openedMask = new Uint8Array(pixelCount);
+  const bullMaskRadius = blackRadius * 1.08;
+  const bullLeft = Math.max(0, Math.floor(centerX - bullMaskRadius));
+  const bullRight = Math.min(width - 1, Math.ceil(centerX + bullMaskRadius));
+  const bullTop = Math.max(0, Math.floor(centerY - bullMaskRadius));
+  const bullBottom = Math.min(height - 1, Math.ceil(centerY + bullMaskRadius));
+  const bullMaskRadiusSquared = bullMaskRadius ** 2;
+  for (let y = bullTop; y <= bullBottom; y += 1) {
+    for (let x = bullLeft; x <= bullRight; x += 1) {
+      if ((x - centerX) ** 2 + (y - centerY) ** 2 > bullMaskRadiusSquared) continue;
+      let allNeighborsDetected = true;
+      for (let offsetY = -BULL_MORPHOLOGY_RADIUS; offsetY <= BULL_MORPHOLOGY_RADIUS && allNeighborsDetected; offsetY += 1) {
+        for (let offsetX = -BULL_MORPHOLOGY_RADIUS; offsetX <= BULL_MORPHOLOGY_RADIUS; offsetX += 1) {
+          const neighborX = x + offsetX;
+          const neighborY = y + offsetY;
+          if (neighborX < 0 || neighborX >= width || neighborY < 0 || neighborY >= height
+            || !candidateMask[neighborY * width + neighborX]) {
+            allNeighborsDetected = false;
+            break;
+          }
+        }
+      }
+      if (allNeighborsDetected) openedMask[y * width + x] = 1;
+    }
+  }
+
+  for (let y = bullTop; y <= bullBottom; y += 1) {
+    for (let x = bullLeft; x <= bullRight; x += 1) {
+      const index = y * width + x;
+      if ((x - centerX) ** 2 + (y - centerY) ** 2 > bullMaskRadiusSquared) continue;
+      let hasOpenedNeighbor = false;
+      for (let offsetY = -BULL_MORPHOLOGY_RADIUS; offsetY <= BULL_MORPHOLOGY_RADIUS && !hasOpenedNeighbor; offsetY += 1) {
+        for (let offsetX = -BULL_MORPHOLOGY_RADIUS; offsetX <= BULL_MORPHOLOGY_RADIUS; offsetX += 1) {
+          const neighborX = x + offsetX;
+          const neighborY = y + offsetY;
+          if (neighborX >= 0 && neighborX < width && neighborY >= 0 && neighborY < height
+            && openedMask[neighborY * width + neighborX]) {
+            hasOpenedNeighbor = true;
+            break;
+          }
+        }
+      }
+      candidateMask[index] = hasOpenedNeighbor ? 1 : 0;
+    }
   }
 
   for (let start = 0; start < pixelCount; start += 1) {
     if (visited[start]) continue;
     visited[start] = 1;
-    if (!isWhiteTargetPixel(start)) continue;
+    if (!candidateMask[start]) continue;
 
     let head = 0;
     let tail = 0;
@@ -319,7 +381,7 @@ function detectImpactComponents(target, image, geometry) {
       neighbours.forEach((neighbour) => {
         if (neighbour < 0 || visited[neighbour]) return;
         visited[neighbour] = 1;
-        if (!isWhiteTargetPixel(neighbour)) return;
+        if (!candidateMask[neighbour]) return;
         queue[tail] = neighbour;
         tail += 1;
       });
@@ -467,11 +529,11 @@ async function analyzeTarget() {
     target.analysisNote = shots === 0
       ? `Cible calibrée, mais aucun impact plausible n’a été retenu. Ajoutez les tirs manuellement.${ignoredWarning}`
       : detections.mergedCount > 0
-        ? `${shots} repères proposés à partir de ${zones} zones claires. ${mergedWarning} Vérifiez le nombre réel de tirs et corrigez les marqueurs avant d’enregistrer.${ignoredWarning}`
-        : `${shots} repères proposés à partir de ${zones} zones claires. Vérifiez les marqueurs avant d’enregistrer.${ignoredWarning}`;
+        ? `${shots} repères proposés à partir de ${zones} zones contrastées. ${mergedWarning} Vérifiez le nombre réel de tirs et corrigez les marqueurs avant d’enregistrer.${ignoredWarning}`
+        : `${shots} repères proposés à partir de ${zones} zones contrastées. Vérifiez les marqueurs avant d’enregistrer.${ignoredWarning}`;
     showToast(shots
       ? `${shots} impacts proposés ; vérifiez les repères.`
-      : "Cible calibrée ; aucun impact clair détecté.");
+      : "Aucun impact plausible détecté ; ajoutez-les manuellement.");
   } catch (error) {
     showToast(`Analyse impossible : ${error.message}`);
   } finally {
@@ -482,6 +544,22 @@ async function analyzeTarget() {
 
 function scoresFor(target) {
   return target.shots.map((point) => scoreShot(target, point)).filter(Boolean);
+}
+
+function impactGroup(target) {
+  if (target.shots.length < 2) return null;
+
+  const center = target.shots.reduce((sum, point) => ({
+    x: sum.x + point.x / target.shots.length,
+    y: sum.y + point.y / target.shots.length
+  }), { x: 0, y: 0 });
+  const pelletRadius = target.outerRadiusPx * PELLET_RADIUS_MM / OUTER_RING_RADIUS_MM;
+  const radius = target.shots.reduce((maximum, point) => Math.max(
+    maximum,
+    Math.hypot(point.x - center.x, point.y - center.y) + pelletRadius
+  ), 0);
+
+  return { center, radius };
 }
 
 function showToast(message) {
@@ -803,6 +881,24 @@ function renderOverlay(target) {
     }));
   }
 
+  const group = target.center && target.outerRadiusPx ? impactGroup(target) : null;
+  elements.groupCenterHelp.hidden = !group;
+  if (group) {
+    overlay.appendChild(svgElement("circle", {
+      cx: group.center.x,
+      cy: group.center.y,
+      r: group.radius,
+      class: "overlay-impact-group"
+    }));
+    overlay.appendChild(svgElement("line", {
+      x1: target.center.x,
+      y1: target.center.y,
+      x2: group.center.x,
+      y2: group.center.y,
+      class: "overlay-group-offset"
+    }));
+  }
+
   target.shots.forEach((point, index) => {
     const score = scoreShot(target, point);
     const isUncertain = Boolean(score && score.uncertaintyReasons.length);
@@ -841,6 +937,25 @@ function renderOverlay(target) {
       r: 2.5 * unitsPerPixel.x,
       class: "overlay-crosshair-center"
     }));
+    if (group) {
+      appendCrosshair(overlay, group.center, unitsPerPixel, 15, 3, "overlay-virtual-center");
+      overlay.appendChild(svgElement("circle", {
+        cx: group.center.x,
+        cy: group.center.y,
+        r: 2.5 * unitsPerPixel.x,
+        class: "overlay-virtual-center-dot"
+      }));
+      const label = svgElement("text", {
+        x: group.center.x + (group.radius + 5 * unitsPerPixel.x) * Math.SQRT1_2,
+        y: group.center.y - (group.radius + 5 * unitsPerPixel.y) * Math.SQRT1_2,
+        "text-anchor": "middle",
+        "dominant-baseline": "central",
+        class: "overlay-virtual-center-label"
+      });
+      label.textContent = "CV";
+      label.style.fontSize = `${labelFontSize}px`;
+      overlay.appendChild(label);
+    }
   }
   if (state.cropMode && state.cropSelection) {
     overlay.appendChild(svgElement("rect", {
@@ -935,8 +1050,8 @@ function renderCalibration(target) {
     elements.stepNumber.textContent = "✂";
     elements.stepTitle.textContent = "Ajustez le recadrage";
     elements.stepCopy.textContent = state.cropAutoDetected
-      ? "La zone des anneaux a été repérée automatiquement. Glissez sur l’image pour dessiner une autre zone."
-      : "Dessinez une zone autour des anneaux en glissant sur l’image.";
+      ? "Le cadre bleu indique la zone proposée. Glissez sur l’image pour la remplacer."
+      : "Glissez sur l’image pour tracer un cadre bleu autour de la zone à garder.";
     return;
   }
 
@@ -1034,6 +1149,7 @@ function render() {
   } else {
     elements.image.removeAttribute("src");
     delete elements.image.dataset.targetId;
+    elements.groupCenterHelp.hidden = true;
     elements.stage.style.width = "";
     elements.stage.style.aspectRatio = "";
     elements.stage.style.minHeight = "";
