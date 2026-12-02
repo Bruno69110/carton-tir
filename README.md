@@ -1,0 +1,26 @@
+# Carton — Pistolet 10 m
+
+Prototype web adaptatif pour pointer des cartons de pistolet 10 m depuis un ordinateur ou un téléphone. Les images sont traitées dans le navigateur et ne sont envoyées à aucun serveur.
+Les images et les impacts courants restent en mémoire le temps de la session ; recharger la page efface le pointage en cours. Les séries enregistrées sont conservées dans le stockage local du navigateur, sans la photo.
+
+## Démarrer
+
+Ouvrir `index.html` dans un navigateur récent. Aucune installation ni dépendance n’est nécessaire. Le bouton « Prendre une photo » ouvre l’aperçu caméra du navigateur sur PC et téléphone. Le navigateur doit autoriser l’accès caméra ; si l’accès est bloqué, utiliser HTTPS ou localhost, ou choisir un fichier à importer.
+
+## Installer sur Android
+
+L’application est une PWA : pour l’installer, publier tous les fichiers du dossier sur un hébergement statique HTTPS, puis ouvrir son adresse dans Chrome sur Android et choisir « Installer l’application » ou « Ajouter à l’écran d’accueil ». Ouvrir directement `index.html` sur le PC (`file://`) ne donne pas une adresse accessible au téléphone.
+
+L’hébergement ne reçoit que les fichiers de l’application. Les photos sont traitées dans le navigateur et ne sont pas envoyées ni mises en cache par le service worker. Les séries enregistrées restent dans le stockage local du navigateur de l’appareil et ne sont pas synchronisées entre le téléphone et le PC.
+
+## Utilisation
+
+1. Importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton).
+2. Facultatif : sélectionner « Recadrer ». L’application propose une zone autour du disque noir central ; glisser sur l’image permet de redessiner la zone. « Créer le recadrage » ajoute une nouvelle image et conserve l’original.
+3. Facultatif : cliquer sur « Analyser » pour estimer le centre et la taille de la cible et repérer les impacts contrastés. Les grandes zones peuvent être réparties approximativement en plusieurs repères ; vérifier les positions et le nombre, puis corriger manuellement si nécessaire.
+4. Si l’analyse ne convient pas, cliquer au centre de la cible, puis sur le bord extérieur du cercle 1. Le bord extérieur noir du cercle 7 peut aussi servir de repère : l’application le convertit en cercle 1 quand elle reconnaît le disque noir.
+5. Sélectionner « Impacts » et cliquer au centre de chaque impact ; le curseur circulaire représente un diamètre de 4,5 mm à l’échelle du carton.
+6. Consulter les points entiers et décimaux, puis cliquer sur « Enregistrer la série » pour la conserver sur cet appareil.
+7. Supprimer un impact avec « × » ou une série de l’historique avec son bouton de suppression.
+
+Le recadrage automatique repère le grand disque sombre au centre de la cible pour proposer une zone autour des anneaux. L’analyse expérimentale estime le centre et l’échelle depuis ce disque, puis repère les perforations claires par composantes connexes. Les zones plus grandes qu’un impact sont réparties en plusieurs centres estimés ; cette séparation et le nombre de tirs restent approximatifs et nécessitent une vérification manuelle. Un « ? » sur le carton et dans la grille signale un centre estimé dans un groupe fusionné ou un impact dont le bord est à moins de 0,75 mm d’une ligne de score. Le recadrage ne redresse pas la perspective et ne peut pas recréer une partie coupée de la photo ; son rectangle peut être redessiné manuellement. Le calcul utilise un rayon extérieur nominal de 77,75 mm, un rayon de 10 de 5,75 mm, un espacement radial de 8 mm entre les anneaux et un rayon de plomb de 2,25 mm. Ainsi, le trou compte dans l’anneau supérieur si son bord touche la ligne. Le cercle intérieur du 10 appartient au même anneau 10. Les impacts proches d’une limite et les résultats doivent être vérifiés avant tout usage sportif.

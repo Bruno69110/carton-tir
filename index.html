@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f6f2">
+    <meta name="description" content="Prototype local de pointage pour les cartons de pistolet 10 m.">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <title>Carton — Pistolet 10 m</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Carton, accueil">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span>carton<span class="brand-period">.</span></span>
+      </a>
+      <span class="local-badge"><span aria-hidden="true"></span> Traitement local</span>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div>
+          <p class="eyebrow">VOTRE CARNET DE TIR, EN PLUS PRÉCIS</p>
+          <h1>Chaque impact<br><span>compte.</span></h1>
+          <p class="intro-copy">Commencez par un scan sur ordinateur ou une photo sur téléphone. Le même outil, adapté à votre écran.</p>
+        </div>
+        <div class="discipline-card">
+          <span class="discipline-icon" aria-hidden="true">◎</span>
+          <span><strong>Pistolet 10 m</strong><small>ISSF · points entiers et décimaux</small></span>
+          <span class="discipline-tag">BÊTA</span>
+        </div>
+      </section>
+
+      <section class="workspace" aria-label="Pointage du carton">
+        <div class="target-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ESPACE DE POINTAGE</p>
+              <h2>Votre carton</h2>
+            </div>
+            <label class="select-wrap">
+              <span class="visually-hidden">Carton actif</span>
+              <select id="target-select" aria-label="Carton actif" disabled>
+                <option>Aucun carton</option>
+              </select>
+            </label>
+            <div class="panel-actions">
+              <button class="button button-light button-add" id="add-images" type="button">+ Ajouter</button>
+              <button class="button button-light button-camera" id="take-photo" type="button" aria-label="Prendre une photo" title="Prendre une photo">◎</button>
+            </div>
+          </div>
+
+          <div class="image-stage-shell" id="stage-shell">
+            <div class="image-stage empty" id="image-stage">
+              <div class="empty-state" id="empty-state">
+                <div class="empty-target" aria-hidden="true">
+                  <span></span><i></i>
+                </div>
+                <h3>Un premier carton ?</h3>
+                <p>Importez une image pour commencer.<br>JPG, PNG ou photo prise sur le moment.</p>
+                <div class="empty-actions">
+                  <button class="button button-dark" id="empty-import" type="button">Choisir une image</button>
+                  <button class="button button-light" id="empty-camera" type="button">Prendre une photo</button>
+                </div>
+              </div>
+              <img id="target-image" alt="Carton de tir sélectionné" hidden>
+              <svg id="target-overlay" class="target-overlay" aria-label="Zone de pointage" hidden></svg>
+            </div>
+          </div>
+
+          <div class="image-caption">
+            <span id="image-name">Aucune image sélectionnée</span>
+            <span id="image-dimensions"></span>
+          </div>
+
+          <div class="calibration-banner" id="calibration-banner">
+            <span class="step-number" id="step-number">1</span>
+            <div>
+              <strong id="step-title">Importez un carton pour commencer</strong>
+              <p id="step-copy">Vous pourrez ensuite indiquer le centre et le bord du cercle 1.</p>
+            </div>
+          </div>
+          <p class="analysis-note" id="analysis-note" role="status" aria-live="polite" hidden></p>
+
+          <div class="toolbar">
+            <div class="tool-group">
+              <button class="button button-light" id="center-button" disabled><span class="tool-symbol">＋</span> Centre</button>
+              <button class="button button-light" id="radius-button" disabled><span class="tool-symbol">◯</span> Cercle 1</button>
+              <button class="button button-dark" id="shots-button" disabled><span class="tool-symbol">•</span> Impacts</button>
+            </div>
+            <div class="tool-group tool-group-secondary">
+              <button class="button button-light" id="analyze-button" type="button" disabled title="Calibrer la cible et repérer les impacts">Analyser</button>
+              <button class="button button-light" id="crop-button" type="button" disabled title="Proposer et ajuster un recadrage de la cible">Recadrer</button>
+              <button class="icon-button" id="undo-button" title="Annuler le dernier impact" aria-label="Annuler le dernier impact" disabled>↶</button>
+              <button class="text-button" id="clear-button" disabled>Effacer les impacts</button>
+            </div>
+          </div>
+          <div class="crop-controls" id="crop-controls" hidden>
+            <p id="crop-help" role="status" aria-live="polite"></p>
+            <div class="crop-control-actions">
+              <button class="button button-light" id="crop-cancel" type="button">Annuler</button>
+              <button class="button button-dark" id="crop-apply" type="button" disabled>Créer le recadrage</button>
+            </div>
+          </div>
+          <p class="privacy-note"><span aria-hidden="true">⌑</span> Vos images restent dans votre navigateur et ne sont envoyées nulle part.</p>
+        </div>
+
+        <aside class="score-panel" aria-label="Résultats">
+          <div class="score-heading">
+            <div>
+              <p class="eyebrow">RÉSULTAT</p>
+              <h2>Votre série</h2>
+            </div>
+            <span class="series-count" id="series-count">0 tirs</span>
+          </div>
+          <div class="score-total">
+            <div class="score-total-top">
+              <span>Total entier</span>
+              <span class="score-total-value" id="integer-total">—</span>
+            </div>
+            <div class="score-divider"></div>
+            <div class="score-decimal-row">
+              <span>Total décimal</span>
+              <strong id="decimal-total">—</strong>
+            </div>
+          </div>
+          <button class="button button-dark save-series-button" id="save-series" type="button" disabled>Enregistrer la série</button>
+          <p class="save-hint">Enregistrée sur cet appareil, sans la photo.</p>
+          <div class="shot-list-heading">
+            <span>IMPACTS POINTÉS</span>
+            <span id="shot-list-hint">—</span>
+          </div>
+          <ol class="shot-list" id="shot-list">
+            <li class="shot-list-empty">Les scores apparaîtront ici.</li>
+          </ol>
+          <div class="score-footer">
+            <span class="score-dot" aria-hidden="true"></span>
+            <p>Un clic sur le carton = un impact.<br>Le « ? » indique un repère à vérifier sur l’image.</p>
+          </div>
+          <section class="saved-history" aria-label="Historique local">
+            <div class="saved-history-heading">
+              <div>
+                <p class="eyebrow">HISTORIQUE LOCAL</p>
+                <h3>Séries enregistrées</h3>
+              </div>
+              <span class="saved-count" id="saved-count">0</span>
+            </div>
+            <ol class="saved-list" id="saved-list">
+              <li class="saved-list-empty">Aucune série enregistrée.</li>
+            </ol>
+          </section>
+        </aside>
+      </section>
+
+      <section class="how-it-works" aria-label="Fonctionnement">
+        <div class="how-title">
+          <p class="eyebrow">SIMPLE ET TRANSPARENT</p>
+          <h2>À vous de vérifier la visée.</h2>
+        </div>
+        <div class="how-step"><span>01</span><p><strong>Importez</strong> un carton à la fois, depuis un scan ou une photo.</p></div>
+        <div class="how-step"><span>02</span><p><strong>Calibrez</strong> avec « Analyser » ou cliquez le bord du cercle 1, ou celui du cercle 7 noir que l’application convertira.</p></div>
+        <div class="how-step"><span>03</span><p><strong>Vérifiez</strong> les impacts repérés et complétez ou corrigez-les avec le repère de 4,5 mm.</p></div>
+      </section>
+
+      <section class="prototype-note">
+        <span class="note-icon" aria-hidden="true">i</span>
+        <p><strong>Détection expérimentale :</strong> « Analyser » estime le centre et la taille de la cible, repère les zones claires et répartit approximativement les grandes zones en plusieurs impacts. Un « ? » sur le carton et dans la grille signale un centre estimé ou un impact proche d’une ligne de score ; vérifiez-le sur l’image. Le calcul tient compte d’un trou de 4,5 mm et attribue la valeur supérieure quand son bord touche une ligne.</p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>carton<span class="brand-period">.</span> <span class="footer-muted">Prototype de pointage</span></span>
+      <span>ISSF 10 m · Pistolet</span>
+    </footer>
+
+    <input id="image-picker" type="file" accept="image/*" multiple hidden>
+    <input id="camera-picker" type="file" accept="image/*" capture="environment" hidden>
+    <dialog class="camera-dialog" id="camera-dialog" aria-labelledby="camera-title">
+      <div class="camera-dialog-content">
+        <div class="camera-dialog-header">
+          <div>
+            <p class="eyebrow">NOUVELLE IMAGE</p>
+            <h2 id="camera-title">Prendre une photo</h2>
+          </div>
+          <button class="camera-close" id="close-camera" type="button" aria-label="Fermer la caméra">×</button>
+        </div>
+        <div class="camera-preview">
+          <video id="camera-video" autoplay muted playsinline hidden></video>
+          <div class="camera-placeholder" id="camera-placeholder">
+            <span aria-hidden="true">◎</span>
+            <p>La caméra s’affichera ici après autorisation.</p>
+          </div>
+        </div>
+        <p class="camera-status" id="camera-status" role="status" aria-live="polite">Autorisez l’accès à la caméra dans votre navigateur.</p>
+        <div class="camera-actions">
+          <button class="button button-light" id="camera-fallback" type="button">Choisir un fichier</button>
+          <button class="button button-dark capture-photo-button" id="capture-photo" type="button" disabled>Capturer et utiliser</button>
+        </div>
+      </div>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+  </body>
+</html>

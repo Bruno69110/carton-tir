@@ -1,0 +1,1338 @@
+"use strict";
+
+const OUTER_RING_RADIUS_MM = 77.75;
+const TEN_RING_RADIUS_MM = 5.75;
+const RING_WIDTH_MM = 8;
+const PELLET_RADIUS_MM = 2.25;
+const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
+const UNCERTAINTY_BAND_MM = 0.75;
+const SAVED_SERIES_KEY = "carton.saved-series.v1";
+
+const state = {
+  targets: [],
+  activeId: null,
+  mode: "center",
+  cursorPoint: null,
+  cropMode: false,
+  cropSelection: null,
+  cropDragStart: null,
+  cropPreviousSelection: null,
+  cropAutoDetected: false,
+  analysisBusy: false,
+  nextId: 1,
+  toastTimer: null,
+  cameraStream: null,
+  savedSeries: [],
+  savedSeriesLoadError: null
+};
+
+const elements = {
+  imagePicker: document.getElementById("image-picker"),
+  cameraPicker: document.getElementById("camera-picker"),
+  addImages: document.getElementById("add-images"),
+  takePhoto: document.getElementById("take-photo"),
+  cameraDialog: document.getElementById("camera-dialog"),
+  cameraVideo: document.getElementById("camera-video"),
+  cameraPlaceholder: document.getElementById("camera-placeholder"),
+  cameraStatus: document.getElementById("camera-status"),
+  capturePhoto: document.getElementById("capture-photo"),
+  cameraFallback: document.getElementById("camera-fallback"),
+  targetSelect: document.getElementById("target-select"),
+  stageShell: document.getElementById("stage-shell"),
+  stage: document.getElementById("image-stage"),
+  emptyState: document.getElementById("empty-state"),
+  image: document.getElementById("target-image"),
+  overlay: document.getElementById("target-overlay"),
+  imageName: document.getElementById("image-name"),
+  imageDimensions: document.getElementById("image-dimensions"),
+  stepNumber: document.getElementById("step-number"),
+  stepTitle: document.getElementById("step-title"),
+  stepCopy: document.getElementById("step-copy"),
+  analysisNote: document.getElementById("analysis-note"),
+  centerButton: document.getElementById("center-button"),
+  radiusButton: document.getElementById("radius-button"),
+  shotsButton: document.getElementById("shots-button"),
+  analyzeButton: document.getElementById("analyze-button"),
+  cropButton: document.getElementById("crop-button"),
+  cropControls: document.getElementById("crop-controls"),
+  cropHelp: document.getElementById("crop-help"),
+  cropCancel: document.getElementById("crop-cancel"),
+  cropApply: document.getElementById("crop-apply"),
+  undoButton: document.getElementById("undo-button"),
+  clearButton: document.getElementById("clear-button"),
+  seriesCount: document.getElementById("series-count"),
+  integerTotal: document.getElementById("integer-total"),
+  decimalTotal: document.getElementById("decimal-total"),
+  saveSeries: document.getElementById("save-series"),
+  savedCount: document.getElementById("saved-count"),
+  savedList: document.getElementById("saved-list"),
+  shotListHint: document.getElementById("shot-list-hint"),
+  shotList: document.getElementById("shot-list"),
+  toast: document.getElementById("toast")
+};
+
+function activeTarget() {
+  return state.targets.find((target) => target.id === state.activeId) || null;
+}
+
+function formatDecimal(value) {
+  return value.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+
+function scoreShot(target, point) {
+  if (!target.center || !target.outerRadiusPx) return null;
+
+  const distancePx = Math.hypot(point.x - target.center.x, point.y - target.center.y);
+  const centerDistanceMm = (distancePx / target.outerRadiusPx) * OUTER_RING_RADIUS_MM;
+  const distanceMm = Math.max(0, centerDistanceMm - PELLET_RADIUS_MM);
+  const uncertaintyReasons = [];
+  if (point.uncertaintyReason) uncertaintyReasons.push(point.uncertaintyReason);
+
+  let nearestRingDistanceMm = Infinity;
+  for (let ring = 0; ring <= 9; ring += 1) {
+    const boundary = TEN_RING_RADIUS_MM + ring * RING_WIDTH_MM;
+    nearestRingDistanceMm = Math.min(nearestRingDistanceMm, Math.abs(distanceMm - boundary));
+  }
+  if (nearestRingDistanceMm <= UNCERTAINTY_BAND_MM) {
+    const threshold = UNCERTAINTY_BAND_MM.toLocaleString("fr-FR", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    uncertaintyReasons.push(`Impact à moins de ${threshold} mm d’une ligne de score.`);
+  }
+  const withUncertainty = (integer, decimal) => ({ integer, decimal, uncertaintyReasons });
+
+  if (distanceMm > OUTER_RING_RADIUS_MM) {
+    return withUncertainty(0, 0);
+  }
+
+  if (distanceMm <= TEN_RING_RADIUS_MM) {
+    const decimal = 10.9 - (distanceMm / TEN_RING_RADIUS_MM) * 0.9;
+    return withUncertainty(10, Math.round(decimal * 10) / 10);
+  }
+
+  const ringIndex = Math.ceil((distanceMm - TEN_RING_RADIUS_MM) / RING_WIDTH_MM);
+  const ringInnerRadius = TEN_RING_RADIUS_MM + (ringIndex - 1) * RING_WIDTH_MM;
+  const positionInRing = (distanceMm - ringInnerRadius) / RING_WIDTH_MM;
+  const integer = Math.max(1, 10 - ringIndex);
+  const decimal = integer + 0.9 * (1 - positionInRing);
+  return withUncertainty(integer, Math.round(decimal * 10) / 10);
+}
+
+async function loadTargetImage(target) {
+  const image = new Image();
+  image.src = target.url;
+  await image.decode();
+  return image;
+}
+
+function detectTargetGeometry(target, image) {
+  const width = Math.min(480, target.width);
+  const height = Math.max(1, Math.round(target.height * width / target.width));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    throw new Error("L’image n’est pas prête pour l’analyse.");
+  }
+
+  context.drawImage(image, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const pixelCount = width * height;
+  const visited = new Uint8Array(pixelCount);
+  const queue = new Int32Array(pixelCount);
+  const minimumArea = pixelCount * 0.012;
+  let best = null;
+
+  for (let start = 0; start < pixelCount; start += 1) {
+    if (visited[start]) continue;
+    visited[start] = 1;
+    const startOffset = start * 4;
+    const startBrightness = (pixels[startOffset] + pixels[startOffset + 1] + pixels[startOffset + 2]) / 3;
+    if (startBrightness > 100) continue;
+
+    let head = 0;
+    let tail = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    let touchesEdge = false;
+    queue[tail] = start;
+    tail += 1;
+
+    while (head < tail) {
+      const current = queue[head];
+      head += 1;
+      const x = current % width;
+      const y = Math.floor(current / width);
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) touchesEdge = true;
+
+      const neighbours = [
+        x > 0 ? current - 1 : -1,
+        x + 1 < width ? current + 1 : -1,
+        y > 0 ? current - width : -1,
+        y + 1 < height ? current + width : -1
+      ];
+      neighbours.forEach((neighbour) => {
+        if (neighbour < 0 || visited[neighbour]) return;
+        visited[neighbour] = 1;
+        const offset = neighbour * 4;
+        const brightness = (pixels[offset] + pixels[offset + 1] + pixels[offset + 2]) / 3;
+        if (brightness <= 100) {
+          queue[tail] = neighbour;
+          tail += 1;
+        }
+      });
+    }
+
+    const boxWidth = maxX - minX + 1;
+    const boxHeight = maxY - minY + 1;
+    const circularity = tail / (boxWidth * boxHeight);
+    if (touchesEdge || tail < minimumArea || boxWidth < 1 || boxHeight < 1) continue;
+    if (boxWidth / boxHeight < 0.7 || boxWidth / boxHeight > 1.3 || circularity < 0.45) continue;
+    if (!best || tail > best.area) {
+      best = { area: tail, minX, minY, maxX, maxY };
+    }
+  }
+
+  if (!best) return null;
+
+  const scaleX = target.width / width;
+  const scaleY = target.height / height;
+  const centerX = ((best.minX + best.maxX + 1) / 2) * scaleX;
+  const centerY = ((best.minY + best.maxY + 1) / 2) * scaleY;
+  const blackRadiusPx = ((best.maxX - best.minX + 1) * scaleX
+    + (best.maxY - best.minY + 1) * scaleY) / 4;
+  const outerRadiusPx = blackRadiusPx * (OUTER_RING_RADIUS_MM / BLACK_AREA_RADIUS_MM);
+  const halfSide = outerRadiusPx * 1.08;
+  const left = Math.max(0, centerX - halfSide);
+  const top = Math.max(0, centerY - halfSide);
+  const right = Math.min(target.width, centerX + halfSide);
+  const bottom = Math.min(target.height, centerY + halfSide);
+
+  return {
+    center: { x: centerX, y: centerY },
+    blackRadiusPx,
+    outerRadiusPx,
+    crop: { x: left, y: top, width: right - left, height: bottom - top }
+  };
+}
+
+async function detectTargetCrop(target) {
+  const image = await loadTargetImage(target);
+  const geometry = detectTargetGeometry(target, image);
+  return geometry ? geometry.crop : null;
+}
+
+function detectImpactComponents(target, image, geometry) {
+  const width = Math.min(800, target.width);
+  const height = Math.max(1, Math.round(target.height * width / target.width));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("L’image n’est pas prête pour l’analyse.");
+  context.drawImage(image, 0, 0, width, height);
+
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const scaleX = width / target.width;
+  const scaleY = height / target.height;
+  const centerX = geometry.center.x * scaleX;
+  const centerY = geometry.center.y * scaleY;
+  const radiusX = geometry.outerRadiusPx * scaleX * 1.04;
+  const radiusY = geometry.outerRadiusPx * scaleY * 1.04;
+  const pixelsPerMm = (geometry.outerRadiusPx / OUTER_RING_RADIUS_MM) * scaleX;
+  const expectedHoleRadius = PELLET_RADIUS_MM * pixelsPerMm;
+  const expectedHoleArea = Math.PI * expectedHoleRadius ** 2;
+  const minimumArea = Math.max(14, expectedHoleArea * 0.18);
+  const pixelCount = width * height;
+  const visited = new Uint8Array(pixelCount);
+  const queue = new Int32Array(pixelCount);
+  const components = [];
+
+  function isWhiteTargetPixel(index) {
+    const x = index % width;
+    const y = Math.floor(index / width);
+    const dx = (x - centerX) / radiusX;
+    const dy = (y - centerY) / radiusY;
+    if (dx * dx + dy * dy > 1) return false;
+    const offset = index * 4;
+    return Math.min(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 175;
+  }
+
+  for (let start = 0; start < pixelCount; start += 1) {
+    if (visited[start]) continue;
+    visited[start] = 1;
+    if (!isWhiteTargetPixel(start)) continue;
+
+    let head = 0;
+    let tail = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    queue[tail] = start;
+    tail += 1;
+
+    while (head < tail) {
+      const current = queue[head];
+      head += 1;
+      const x = current % width;
+      const y = Math.floor(current / width);
+      sumX += x;
+      sumY += y;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+
+      const left = x > 0 ? current - 1 : -1;
+      const right = x + 1 < width ? current + 1 : -1;
+      const above = y > 0 ? current - width : -1;
+      const below = y + 1 < height ? current + width : -1;
+      const neighbours = [
+        left, right, above, below,
+        left >= 0 && y > 0 ? left - width : -1,
+        right >= 0 && y > 0 ? right - width : -1,
+        left >= 0 && y + 1 < height ? left + width : -1,
+        right >= 0 && y + 1 < height ? right + width : -1
+      ];
+      neighbours.forEach((neighbour) => {
+        if (neighbour < 0 || visited[neighbour]) return;
+        visited[neighbour] = 1;
+        if (!isWhiteTargetPixel(neighbour)) return;
+        queue[tail] = neighbour;
+        tail += 1;
+      });
+    }
+
+    const boxWidth = maxX - minX + 1;
+    const boxHeight = maxY - minY + 1;
+    if (tail < minimumArea || tail / (boxWidth * boxHeight) < 0.18) continue;
+    components.push({
+      area: tail,
+      centerX: sumX / tail,
+      centerY: sumY / tail,
+      pixels: Array.from(queue.subarray(0, tail))
+    });
+  }
+
+  const shots = [];
+  let mergedCount = 0;
+  components.forEach((component) => {
+    const estimatedCount = Math.max(1, Math.round(component.area / (expectedHoleArea * 0.9)));
+    if (estimatedCount > 1) mergedCount += 1;
+    shots.push(...splitImpactComponent(component, estimatedCount, width, scaleX, scaleY));
+  });
+
+  return {
+    shots,
+    componentCount: components.length,
+    mergedCount
+  };
+}
+
+function splitImpactComponent(component, count, width, scaleX, scaleY) {
+  const points = component.pixels.map((pixel) => ({
+    x: pixel % width,
+    y: Math.floor(pixel / width)
+  }));
+  const meanX = component.centerX;
+  const meanY = component.centerY;
+  if (count === 1) return [{ x: meanX / scaleX, y: meanY / scaleY }];
+
+  let varianceX = 0;
+  let varianceY = 0;
+  let covariance = 0;
+  points.forEach((point) => {
+    const dx = point.x - meanX;
+    const dy = point.y - meanY;
+    varianceX += dx * dx;
+    varianceY += dy * dy;
+    covariance += dx * dy;
+  });
+  const angle = 0.5 * Math.atan2(2 * covariance, varianceX - varianceY);
+  const axisX = Math.cos(angle);
+  const axisY = Math.sin(angle);
+  let minimum = Infinity;
+  let maximum = -Infinity;
+  points.forEach((point) => {
+    const projection = (point.x - meanX) * axisX + (point.y - meanY) * axisY;
+    minimum = Math.min(minimum, projection);
+    maximum = Math.max(maximum, projection);
+  });
+  let centers = Array.from({ length: count }, (_, index) => {
+    const projection = minimum + ((index + 0.5) / count) * (maximum - minimum);
+    return { x: meanX + projection * axisX, y: meanY + projection * axisY };
+  });
+
+  for (let iteration = 0; iteration < 12; iteration += 1) {
+    const sums = Array.from({ length: count }, () => ({ x: 0, y: 0, count: 0 }));
+    points.forEach((point) => {
+      let nearest = 0;
+      let nearestDistance = Infinity;
+      centers.forEach((center, index) => {
+        const distance = (point.x - center.x) ** 2 + (point.y - center.y) ** 2;
+        if (distance < nearestDistance) {
+          nearest = index;
+          nearestDistance = distance;
+        }
+      });
+      sums[nearest].x += point.x;
+      sums[nearest].y += point.y;
+      sums[nearest].count += 1;
+    });
+    centers = centers.map((center, index) => sums[index].count
+      ? { x: sums[index].x / sums[index].count, y: sums[index].y / sums[index].count }
+      : center);
+  }
+
+  return centers.map((center) => ({
+    x: center.x / scaleX,
+    y: center.y / scaleY,
+    uncertaintyReason: "Centre estimé dans un groupe d’impacts fusionnés."
+  }));
+}
+
+async function analyzeTarget() {
+  const target = activeTarget();
+  if (!target || state.analysisBusy || state.cropMode) return;
+  if (target.center || target.outerRadiusPx || target.shots.length) {
+    if (!window.confirm("Remplacer le calibrage et les impacts déjà indiqués pour ce carton ?")) return;
+  }
+
+  state.analysisBusy = true;
+  render();
+  try {
+    const image = await loadTargetImage(target);
+    const geometry = detectTargetGeometry(target, image);
+    if (!geometry) {
+      throw new Error("Disque noir introuvable. Essayez un scan plus contrasté ou calibrez manuellement.");
+    }
+    const detections = detectImpactComponents(target, image, geometry);
+    target.center = geometry.center;
+    target.outerRadiusPx = geometry.outerRadiusPx;
+    target.shots = detections.shots;
+    state.mode = "shots";
+    state.cursorPoint = null;
+    const zones = detections.componentCount;
+    const shots = detections.shots.length;
+    const mergedWarning = detections.mergedCount === 1
+      ? "1 zone étendue a été séparée approximativement en plusieurs impacts."
+      : `${detections.mergedCount} zones étendues ont été séparées approximativement en plusieurs impacts.`;
+    target.analysisNote = shots === 0
+      ? "Cible calibrée, mais aucun impact clair n’a été repéré. Ajoutez les tirs manuellement."
+      : detections.mergedCount > 0
+        ? `${shots} repères proposés à partir de ${zones} zones claires. ${mergedWarning} Vérifiez le nombre réel de tirs et corrigez les marqueurs avant d’enregistrer.`
+        : `${shots} repères proposés à partir de ${zones} zones claires. Vérifiez les marqueurs avant d’enregistrer.`;
+    showToast(shots
+      ? `${shots} impacts proposés ; vérifiez les repères.`
+      : "Cible calibrée ; aucun impact clair détecté.");
+  } catch (error) {
+    showToast(`Analyse impossible : ${error.message}`);
+  } finally {
+    state.analysisBusy = false;
+    render();
+  }
+}
+
+function scoresFor(target) {
+  return target.shots.map((point) => scoreShot(target, point)).filter(Boolean);
+}
+
+function showToast(message) {
+  elements.toast.textContent = message;
+  elements.toast.classList.add("visible");
+  window.clearTimeout(state.toastTimer);
+  state.toastTimer = window.setTimeout(() => elements.toast.classList.remove("visible"), 3200);
+}
+
+function isSavedSeries(value) {
+  return value !== null
+    && typeof value === "object"
+    && typeof value.id === "string"
+    && typeof value.date === "string"
+    && Number.isFinite(Date.parse(value.date))
+    && typeof value.targetName === "string"
+    && Number.isInteger(value.integerTotal)
+    && Number.isFinite(value.decimalTotal)
+    && Array.isArray(value.shots)
+    && value.shots.every((shot) => Number.isInteger(shot.integer) && Number.isFinite(shot.decimal));
+}
+
+function loadSavedSeries() {
+  try {
+    const stored = window.localStorage.getItem(SAVED_SERIES_KEY);
+    if (!stored) return [];
+    const parsed = JSON.parse(stored);
+    if (!Array.isArray(parsed) || !parsed.every(isSavedSeries)) {
+      throw new Error("Le format de l’historique est invalide.");
+    }
+    return parsed;
+  } catch (error) {
+    state.savedSeriesLoadError = `Impossible de lire l’historique local : ${error.message}`;
+    return [];
+  }
+}
+
+function persistSavedSeries(series) {
+  try {
+    window.localStorage.setItem(SAVED_SERIES_KEY, JSON.stringify(series));
+    return true;
+  } catch (error) {
+    showToast(`Impossible d’enregistrer la série dans ce navigateur : ${error.message}`);
+    return false;
+  }
+}
+
+function renderSavedSeries() {
+  elements.savedCount.textContent = String(state.savedSeries.length);
+  elements.savedList.replaceChildren();
+
+  if (state.savedSeries.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "saved-list-empty";
+    empty.textContent = "Aucune série enregistrée.";
+    elements.savedList.appendChild(empty);
+    return;
+  }
+
+  state.savedSeries.forEach((series) => {
+    const row = document.createElement("li");
+    row.className = "saved-entry";
+
+    const details = document.createElement("div");
+    details.className = "saved-entry-details";
+    const name = document.createElement("strong");
+    name.className = "saved-entry-name";
+    name.textContent = series.targetName;
+    const date = document.createElement("span");
+    date.className = "saved-entry-date";
+    date.textContent = new Date(series.date).toLocaleString("fr-FR", {
+      dateStyle: "short",
+      timeStyle: "short"
+    });
+    details.append(name, date);
+
+    const scores = document.createElement("div");
+    scores.className = "saved-entry-scores";
+    const integer = document.createElement("strong");
+    integer.textContent = String(series.integerTotal);
+    const decimal = document.createElement("span");
+    decimal.textContent = formatDecimal(series.decimalTotal);
+    const shotCount = document.createElement("small");
+    shotCount.textContent = `${series.shots.length} tirs`;
+    scores.append(integer, decimal, shotCount);
+
+    const remove = document.createElement("button");
+    remove.className = "shot-remove saved-entry-remove";
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Supprimer la série du ${date.textContent}`);
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      if (!window.confirm(`Supprimer la série « ${series.targetName} » enregistrée le ${date.textContent} ?`)) return;
+      const updated = state.savedSeries.filter((item) => item.id !== series.id);
+      if (persistSavedSeries(updated)) {
+        state.savedSeries = updated;
+        renderSavedSeries();
+      }
+    });
+
+    row.append(details, scores, remove);
+    elements.savedList.appendChild(row);
+  });
+}
+
+function saveCurrentSeries() {
+  const target = activeTarget();
+  if (!target || target.shots.length === 0) return;
+
+  const shots = scoresFor(target);
+  const series = {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    date: new Date().toISOString(),
+    targetName: target.name,
+    integerTotal: shots.reduce((total, shot) => total + shot.integer, 0),
+    decimalTotal: Math.round(shots.reduce((total, shot) => total + shot.decimal, 0) * 10) / 10,
+    shots
+  };
+  const updated = [series, ...state.savedSeries];
+  if (!persistSavedSeries(updated)) return;
+  state.savedSeries = updated;
+  renderSavedSeries();
+  showToast("Série enregistrée sur cet appareil.");
+}
+
+function stopCameraStream(stream) {
+  stream.getTracks().forEach((track) => track.stop());
+}
+
+function stopCamera() {
+  if (state.cameraStream) {
+    stopCameraStream(state.cameraStream);
+    state.cameraStream = null;
+  }
+  elements.cameraVideo.srcObject = null;
+  elements.cameraVideo.hidden = true;
+  elements.cameraPlaceholder.hidden = false;
+  elements.capturePhoto.disabled = true;
+}
+
+function cameraErrorMessage(error) {
+  if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") {
+    return "Accès refusé. Autorisez la caméra dans les paramètres du navigateur, puis réessayez.";
+  }
+  if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
+    return "Aucune caméra n’a été détectée sur cet appareil.";
+  }
+  if (error.name === "NotReadableError" || error.name === "TrackStartError") {
+    return "La caméra est indisponible. Fermez les autres applications qui pourraient l’utiliser.";
+  }
+  if (error.name === "SecurityError") {
+    return "Le navigateur bloque la caméra sur cette adresse. Ouvrez l’application en HTTPS ou sur localhost.";
+  }
+  return `Impossible d’ouvrir la caméra${error.message ? ` : ${error.message}` : "."}`;
+}
+
+async function openCamera() {
+  if (elements.cameraDialog.open) return;
+  elements.cameraDialog.showModal();
+  elements.cameraStatus.textContent = "Demande d’accès à la caméra…";
+  elements.cameraFallback.hidden = false;
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    elements.cameraStatus.textContent = "La caméra n’est pas accessible sur cette adresse. Ouvrez l’application en HTTPS ou sur localhost, ou choisissez un fichier.";
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
+    });
+    if (!elements.cameraDialog.open) {
+      stopCameraStream(stream);
+      return;
+    }
+
+    state.cameraStream = stream;
+    elements.cameraVideo.srcObject = stream;
+    await elements.cameraVideo.play();
+    if (!elements.cameraDialog.open) return;
+    elements.cameraVideo.hidden = false;
+    elements.cameraPlaceholder.hidden = true;
+    elements.cameraStatus.textContent = "Caméra prête. Cadrez le carton puis capturez la photo.";
+    elements.capturePhoto.disabled = false;
+  } catch (error) {
+    stopCamera();
+    elements.cameraStatus.textContent = cameraErrorMessage(error);
+  }
+}
+
+async function captureCameraFrame() {
+  const video = elements.cameraVideo;
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new Error("Aucune image caméra n’est disponible pour la capture.");
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    throw new Error("Impossible de préparer l’image de la caméra.");
+  }
+  context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+  if (!blob) {
+    throw new Error("Le navigateur n’a pas pu créer la photo.");
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return new File([blob], `carton-${timestamp}.jpg`, { type: "image/jpeg" });
+}
+
+function setMode(mode) {
+  const target = activeTarget();
+  if (!target || state.cropMode) return;
+  if (mode === "radius" && !target.center) {
+    showToast("Indiquez d’abord le centre du carton.");
+    mode = "center";
+  }
+  if (mode === "shots" && (!target.center || !target.outerRadiusPx)) {
+    showToast("Calibrez d’abord le centre et le cercle 1.");
+    mode = target.center ? "radius" : "center";
+  }
+  state.mode = mode;
+  render();
+}
+
+function svgElement(name, attributes) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+  Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
+  return element;
+}
+
+function appendCrosshair(parent, point, unitsPerPixel, armLength, gap, className) {
+  const crosshair = svgElement("g", { class: className });
+  const horizontalArm = armLength * unitsPerPixel.x;
+  const verticalArm = armLength * unitsPerPixel.y;
+  const horizontalGap = gap * unitsPerPixel.x;
+  const verticalGap = gap * unitsPerPixel.y;
+  const lines = [
+    { x1: point.x - horizontalArm, y1: point.y, x2: point.x - horizontalGap, y2: point.y },
+    { x1: point.x + horizontalGap, y1: point.y, x2: point.x + horizontalArm, y2: point.y },
+    { x1: point.x, y1: point.y - verticalArm, x2: point.x, y2: point.y - verticalGap },
+    { x1: point.x, y1: point.y + verticalGap, x2: point.x, y2: point.y + verticalArm }
+  ];
+  lines.forEach((line) => crosshair.appendChild(svgElement("line", {
+    ...line,
+    class: "overlay-crosshair-line"
+  })));
+  parent.appendChild(crosshair);
+}
+
+function renderCursor(target) {
+  const previous = elements.overlay.querySelector(".overlay-cursor");
+  if (previous) previous.remove();
+  if (!state.cursorPoint) return;
+
+  const rect = elements.overlay.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const unitsPerPixel = {
+    x: target.width / rect.width,
+    y: target.height / rect.height
+  };
+  const isShotMode = state.mode === "shots" && target.outerRadiusPx;
+  const cursor = svgElement("g", {
+    class: `overlay-cursor ${isShotMode ? "overlay-cursor-shot" : "overlay-cursor-crosshair"}`
+  });
+
+  if (isShotMode) {
+    const pelletRadius = target.outerRadiusPx * PELLET_RADIUS_MM / OUTER_RING_RADIUS_MM;
+    cursor.appendChild(svgElement("circle", {
+      cx: state.cursorPoint.x,
+      cy: state.cursorPoint.y,
+      r: pelletRadius,
+      class: "overlay-shot-circle overlay-shot-cursor"
+    }));
+    appendCrosshair(cursor, state.cursorPoint, unitsPerPixel, 10, 5, "overlay-cursor-arms");
+  } else {
+    appendCrosshair(cursor, state.cursorPoint, unitsPerPixel, 22, 3, "overlay-cursor-arms");
+    cursor.appendChild(svgElement("circle", {
+      cx: state.cursorPoint.x,
+      cy: state.cursorPoint.y,
+      r: 2.5 * unitsPerPixel.x,
+      class: "overlay-crosshair-center"
+    }));
+  }
+  elements.overlay.appendChild(cursor);
+}
+
+function renderOverlay(target) {
+  const overlay = elements.overlay;
+  const overlayWidth = overlay.getBoundingClientRect().width;
+  const labelFontSize = overlayWidth ? Math.max(8, (target.width / overlayWidth) * 5.5) : 8;
+  overlay.replaceChildren();
+  overlay.setAttribute("viewBox", `0 0 ${target.width} ${target.height}`);
+  overlay.setAttribute("preserveAspectRatio", "none");
+  overlay.classList.remove("mode-center", "mode-radius", "mode-shot");
+  overlay.classList.add(`mode-${state.mode}`);
+  overlay.removeAttribute("hidden");
+
+  if (target.center && target.outerRadiusPx) {
+    overlay.appendChild(svgElement("circle", {
+      cx: target.center.x,
+      cy: target.center.y,
+      r: target.outerRadiusPx,
+      class: "overlay-calibration"
+    }));
+  }
+
+  target.shots.forEach((point, index) => {
+    const score = scoreShot(target, point);
+    const isUncertain = Boolean(score && score.uncertaintyReasons.length);
+    overlay.appendChild(svgElement("circle", {
+      cx: point.x,
+      cy: point.y,
+      r: target.outerRadiusPx * PELLET_RADIUS_MM / OUTER_RING_RADIUS_MM,
+      class: isUncertain
+        ? "overlay-shot-circle overlay-shot-uncertain"
+        : "overlay-shot-circle"
+    }));
+    if (target.width > 330) {
+      const label = svgElement("text", {
+        x: point.x,
+        y: point.y,
+        class: isUncertain
+          ? "overlay-shot-index overlay-shot-index-uncertain"
+          : "overlay-shot-index"
+      });
+      label.textContent = `${index + 1}${isUncertain ? "?" : ""}`;
+      label.style.fontSize = `${labelFontSize}px`;
+      overlay.appendChild(label);
+    }
+  });
+
+  if (target.center) {
+    const rect = overlay.getBoundingClientRect();
+    const unitsPerPixel = {
+      x: rect.width ? target.width / rect.width : 1,
+      y: rect.height ? target.height / rect.height : 1
+    };
+    appendCrosshair(overlay, target.center, unitsPerPixel, 18, 3, "overlay-center-crosshair");
+    overlay.appendChild(svgElement("circle", {
+      cx: target.center.x,
+      cy: target.center.y,
+      r: 2.5 * unitsPerPixel.x,
+      class: "overlay-crosshair-center"
+    }));
+  }
+  if (state.cropMode && state.cropSelection) {
+    overlay.appendChild(svgElement("rect", {
+      x: state.cropSelection.x,
+      y: state.cropSelection.y,
+      width: state.cropSelection.width,
+      height: state.cropSelection.height,
+      class: "overlay-crop-selection"
+    }));
+  }
+  renderCursor(target);
+}
+
+function renderShotList(target) {
+  const scores = target ? scoresFor(target) : [];
+  elements.shotList.replaceChildren();
+
+  if (!target || scores.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "shot-list-empty";
+    empty.textContent = "Les scores apparaîtront ici.";
+    elements.shotList.appendChild(empty);
+    elements.seriesCount.textContent = "0 tirs";
+    elements.integerTotal.textContent = "—";
+    elements.decimalTotal.textContent = "—";
+    elements.shotListHint.textContent = "—";
+    return;
+  }
+
+  const integerTotal = scores.reduce((sum, score) => sum + score.integer, 0);
+  const decimalTotal = scores.reduce((sum, score) => sum + score.decimal, 0);
+  const unit = target.analysisNote
+    ? (scores.length === 1 ? "repère" : "repères")
+    : (scores.length === 1 ? "tir" : "tirs");
+  elements.seriesCount.textContent = `${scores.length} ${unit}`;
+  elements.integerTotal.textContent = String(integerTotal);
+  elements.decimalTotal.textContent = formatDecimal(Math.round(decimalTotal * 10) / 10);
+  const uncertainCount = scores.filter((score) => score.uncertaintyReasons.length > 0).length;
+  elements.shotListHint.textContent = `${scores.length} ${unit}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}`;
+
+  scores.forEach((score, index) => {
+    const row = document.createElement("li");
+    row.className = "shot-row";
+    if (score.uncertaintyReasons.length) row.classList.add("shot-row-uncertain");
+    const number = document.createElement("span");
+    number.className = "shot-number";
+    number.textContent = String(index + 1);
+    if (score.uncertaintyReasons.length) {
+      const warning = document.createElement("span");
+      warning.className = "shot-warning";
+      warning.textContent = "?";
+      warning.title = score.uncertaintyReasons.join(" ");
+      warning.setAttribute("role", "img");
+      warning.setAttribute("aria-label", `À vérifier : ${score.uncertaintyReasons.join(" ")}`);
+      row.append(number, warning);
+    } else {
+      row.appendChild(number);
+    }
+    const integer = document.createElement("span");
+    integer.className = "shot-score-integer";
+    integer.textContent = `${score.integer} pts`;
+    const decimal = document.createElement("span");
+    decimal.className = "shot-score-decimal";
+    decimal.textContent = formatDecimal(score.decimal);
+    const remove = document.createElement("button");
+    remove.className = "shot-remove";
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Retirer l’impact ${index + 1}`);
+    remove.title = `Retirer l’impact ${index + 1}`;
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      target.shots.splice(index, 1);
+      if (target.analysisNote) {
+        target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
+      }
+      render();
+    });
+    row.append(integer, decimal, remove);
+    elements.shotList.appendChild(row);
+  });
+}
+
+function renderCalibration(target) {
+  if (!target) {
+    elements.stepNumber.textContent = "1";
+    elements.stepTitle.textContent = "Importez un carton pour commencer";
+    elements.stepCopy.textContent = "Vous pourrez ensuite indiquer le centre et le bord du cercle 1.";
+    return;
+  }
+
+  if (state.cropMode) {
+    elements.stepNumber.textContent = "✂";
+    elements.stepTitle.textContent = "Ajustez le recadrage";
+    elements.stepCopy.textContent = state.cropAutoDetected
+      ? "La zone des anneaux a été repérée automatiquement. Glissez sur l’image pour dessiner une autre zone."
+      : "Dessinez une zone autour des anneaux en glissant sur l’image.";
+    return;
+  }
+
+  if (!target.center) {
+    elements.stepNumber.textContent = "1";
+    elements.stepTitle.textContent = "Cliquez au centre du carton";
+    elements.stepCopy.textContent = "Visez le centre de la cible, puis cliquez sur « Cercle 1 ».";
+  } else if (!target.outerRadiusPx) {
+    elements.stepNumber.textContent = "2";
+    elements.stepTitle.textContent = "Calibrez la taille du carton";
+    elements.stepCopy.textContent = "Cliquez sur le bord du cercle 1, ou sur le bord noir du cercle 7 : il sera converti en cercle 1.";
+  } else {
+    elements.stepNumber.textContent = "3";
+    elements.stepTitle.textContent = state.mode === "center"
+      ? "Repositionnez le centre si nécessaire"
+      : state.mode === "radius"
+        ? "Cliquez sur le bord du cercle 1"
+        : target.analysisNote
+          ? "Vérifiez les impacts repérés"
+          : "Cliquez au centre de chaque impact";
+    elements.stepCopy.textContent = state.mode === "shots"
+      ? target.analysisNote
+        ? "Supprimez les repères imprécis et cliquez sur les impacts manquants ; le cercle orange représente un trou de 4,5 mm."
+        : "Le cercle orange représente le trou de 4,5 mm ; s’il touche une ligne, le score supérieur s’applique."
+      : "La croix agrandie facilite le centrage ; cliquez sur le bord du cercle 1.";
+  }
+}
+
+function resizeStage(target) {
+  if (!target) return;
+  const shellWidth = elements.stageShell.clientWidth;
+  if (!shellWidth) return;
+  const maxHeight = Math.min(window.innerHeight * 0.7, 760);
+  const width = Math.min(shellWidth, maxHeight * (target.width / target.height));
+  elements.stage.style.width = `${width}px`;
+  elements.stage.style.aspectRatio = `${target.width} / ${target.height}`;
+  elements.stage.style.minHeight = "0";
+  elements.stage.style.maxHeight = `${maxHeight}px`;
+}
+
+function render() {
+  const target = activeTarget();
+  elements.targetSelect.replaceChildren();
+  state.targets.forEach((item, index) => {
+    const option = document.createElement("option");
+    option.value = String(item.id);
+    option.textContent = `${index + 1}. ${item.name}`;
+    option.selected = item.id === state.activeId;
+    elements.targetSelect.appendChild(option);
+  });
+  if (state.targets.length === 0) {
+    const option = document.createElement("option");
+    option.textContent = "Aucun carton";
+    option.selected = true;
+    elements.targetSelect.appendChild(option);
+  }
+  elements.targetSelect.disabled = state.targets.length === 0 || state.cropMode || state.analysisBusy;
+
+  const hasTarget = Boolean(target);
+  elements.analysisNote.hidden = !target || !target.analysisNote;
+  elements.analysisNote.textContent = target && target.analysisNote ? target.analysisNote : "";
+  elements.emptyState.hidden = hasTarget;
+  elements.image.hidden = !hasTarget;
+  if (hasTarget) {
+    elements.overlay.removeAttribute("hidden");
+  } else {
+    elements.overlay.setAttribute("hidden", "");
+  }
+  elements.stage.classList.toggle("empty", !hasTarget);
+  elements.imageName.textContent = target ? target.name : "Aucune image sélectionnée";
+  elements.imageDimensions.textContent = target ? `${target.width} × ${target.height} px` : "";
+
+  if (target) {
+    if (elements.image.dataset.targetId !== String(target.id)) {
+      elements.image.src = target.url;
+      elements.image.dataset.targetId = String(target.id);
+    }
+    resizeStage(target);
+    renderOverlay(target);
+  } else {
+    elements.image.removeAttribute("src");
+    delete elements.image.dataset.targetId;
+    elements.stage.style.width = "";
+    elements.stage.style.aspectRatio = "";
+    elements.stage.style.minHeight = "";
+    elements.stage.style.maxHeight = "";
+  }
+
+  elements.centerButton.disabled = !hasTarget || state.cropMode || state.analysisBusy;
+  elements.radiusButton.disabled = !hasTarget || !target.center || state.cropMode || state.analysisBusy;
+  elements.shotsButton.disabled = !hasTarget || !target.center || !target.outerRadiusPx || state.cropMode || state.analysisBusy;
+  elements.analyzeButton.disabled = !hasTarget || state.cropMode || state.analysisBusy;
+  elements.analyzeButton.textContent = state.analysisBusy ? "Analyse…" : "Analyser";
+  elements.cropButton.disabled = !hasTarget || state.cropMode || state.analysisBusy;
+  elements.cropButton.classList.toggle("is-active", state.cropMode);
+  elements.cropControls.hidden = !state.cropMode;
+  elements.cropApply.disabled = !state.cropMode || !state.cropSelection
+    || state.cropSelection.width < 40 || state.cropSelection.height < 40;
+  elements.addImages.disabled = state.cropMode || state.analysisBusy;
+  elements.takePhoto.disabled = state.cropMode || state.analysisBusy;
+  elements.undoButton.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
+  elements.clearButton.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
+  elements.saveSeries.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
+  elements.centerButton.classList.toggle("is-active", state.mode === "center" && hasTarget);
+  elements.radiusButton.classList.toggle("is-active", state.mode === "radius" && hasTarget);
+  elements.shotsButton.classList.toggle("is-active", state.mode === "shots" && hasTarget);
+  renderCalibration(target);
+  renderShotList(target);
+  renderSavedSeries();
+}
+
+function getOverlayPoint(event, target) {
+  const rect = elements.overlay.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(target.width, ((event.clientX - rect.left) / rect.width) * target.width)),
+    y: Math.max(0, Math.min(target.height, ((event.clientY - rect.top) / rect.height) * target.height))
+  };
+}
+
+function updateCropSelection(point) {
+  const target = activeTarget();
+  if (!target || !state.cropDragStart) return;
+  const x = Math.min(state.cropDragStart.x, point.x);
+  const y = Math.min(state.cropDragStart.y, point.y);
+  const width = Math.abs(point.x - state.cropDragStart.x);
+  const height = Math.abs(point.y - state.cropDragStart.y);
+  if (width < target.width * 0.03 || height < target.height * 0.03) return;
+  state.cropSelection = { x, y, width, height };
+  state.cropAutoDetected = false;
+  const touchesFrame = x <= 1 || y <= 1 || x + width >= target.width - 1 || y + height >= target.height - 1;
+  elements.cropHelp.textContent = touchesFrame
+    ? "La sélection touche le bord de la photo ; une partie du carton peut manquer."
+    : "Zone manuelle sélectionnée. Faites glisser pour la redessiner si nécessaire.";
+}
+
+async function startCropMode() {
+  const target = activeTarget();
+  if (!target) return;
+
+  state.cropMode = true;
+  state.cropDragStart = null;
+  state.cropPreviousSelection = null;
+  state.cropAutoDetected = false;
+  state.cursorPoint = null;
+  state.cropSelection = {
+    x: target.width * 0.05,
+    y: target.height * 0.05,
+    width: target.width * 0.9,
+    height: target.height * 0.9
+  };
+  elements.cropHelp.textContent = "Recherche automatique de la zone des anneaux…";
+  render();
+
+  try {
+    const selection = await detectTargetCrop(target);
+    if (!state.cropMode || activeTarget() !== target) return;
+    if (selection) {
+      state.cropSelection = selection;
+      state.cropAutoDetected = true;
+      const touchesFrame = selection.x <= 1 || selection.y <= 1
+        || selection.x + selection.width >= target.width - 1
+        || selection.y + selection.height >= target.height - 1;
+      elements.cropHelp.textContent = touchesFrame
+        ? "La zone touche le bord de la photo ; une partie du carton peut manquer. Faites glisser pour ajuster."
+        : "Proposition automatique prête. Faites glisser sur l’image pour redessiner la zone.";
+    } else {
+      elements.cropHelp.textContent = "Zone non détectée automatiquement. Dessinez-la en glissant sur l’image.";
+      showToast("Zone cible non détectée. Vous pouvez tracer le recadrage manuellement.");
+    }
+  } catch (error) {
+    if (!state.cropMode || activeTarget() !== target) return;
+    elements.cropHelp.textContent = "Détection impossible. Dessinez la zone en glissant sur l’image.";
+    showToast(`Détection automatique impossible : ${error.message}`);
+  }
+  render();
+}
+
+function cancelCropMode() {
+  state.cropMode = false;
+  state.cropSelection = null;
+  state.cropDragStart = null;
+  state.cropPreviousSelection = null;
+  state.cropAutoDetected = false;
+  render();
+}
+
+async function applyCrop() {
+  const target = activeTarget();
+  const selection = state.cropSelection;
+  if (!target || !selection) return;
+
+  const x = Math.max(0, Math.round(selection.x));
+  const y = Math.max(0, Math.round(selection.y));
+  const width = Math.min(target.width - x, Math.round(selection.width));
+  const height = Math.min(target.height - y, Math.round(selection.height));
+  if (width < 40 || height < 40) {
+    showToast("La zone sélectionnée est trop petite pour créer un carton.");
+    return;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Impossible de préparer le recadrage.");
+  const image = new Image();
+  image.src = target.url;
+  await image.decode();
+  context.drawImage(image, x, y, width, height, 0, 0, width, height);
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.94));
+  if (!blob) throw new Error("Le navigateur n’a pas pu créer l’image recadrée.");
+  const name = target.name.replace(/\.[^.]+$/, "");
+  const file = new File([blob], `${name}-recadre.jpg`, { type: "image/jpeg" });
+  cancelCropMode();
+  await addFiles([file]);
+}
+
+elements.overlay.addEventListener("pointerdown", (event) => {
+  const target = activeTarget();
+  if (!target || state.analysisBusy) return;
+  if (state.cropMode) {
+    state.cropDragStart = getOverlayPoint(event, target);
+    state.cropPreviousSelection = state.cropSelection;
+    elements.overlay.setPointerCapture(event.pointerId);
+    return;
+  }
+  const point = getOverlayPoint(event, target);
+  state.cursorPoint = point;
+
+  if (state.mode === "center") {
+    target.center = point;
+    target.outerRadiusPx = null;
+    target.analysisNote = null;
+    state.mode = "radius";
+  } else if (state.mode === "radius") {
+    let radius = Math.hypot(point.x - target.center.x, point.y - target.center.y);
+    if (radius < target.width * 0.02) {
+      showToast("Le point choisi est trop près du centre. Visez le bord extérieur du cercle 1.");
+      return;
+    }
+    if (elements.image.complete && elements.image.naturalWidth) {
+      try {
+        const geometry = detectTargetGeometry(target, elements.image);
+        if (geometry && Math.abs(radius - geometry.blackRadiusPx) <= geometry.blackRadiusPx * 0.22) {
+          radius = geometry.outerRadiusPx;
+          showToast("Bord du cercle 7 reconnu : calibrage converti au cercle 1.");
+        } else if (!geometry) {
+          showToast("Disque noir non détecté ; le point est interprété comme le cercle 1.");
+        }
+      } catch (error) {
+        showToast(`Détection du cercle 7 impossible : ${error.message}. Le point est interprété comme le cercle 1.`);
+      }
+    }
+    target.outerRadiusPx = radius;
+    target.analysisNote = null;
+    state.mode = "shots";
+  } else {
+    target.shots.push(point);
+    if (target.analysisNote) {
+      target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
+    }
+  }
+  render();
+});
+
+elements.overlay.addEventListener("pointermove", (event) => {
+  const target = activeTarget();
+  if (!target) return;
+  if (state.cropMode && state.cropDragStart) {
+    updateCropSelection(getOverlayPoint(event, target));
+    renderOverlay(target);
+    return;
+  }
+  state.cursorPoint = getOverlayPoint(event, target);
+  renderCursor(target);
+});
+
+elements.overlay.addEventListener("pointerup", (event) => {
+  if (!state.cropMode || !state.cropDragStart) return;
+  const target = activeTarget();
+  const point = target ? getOverlayPoint(event, target) : null;
+  const width = point ? Math.abs(point.x - state.cropDragStart.x) : 0;
+  const height = point ? Math.abs(point.y - state.cropDragStart.y) : 0;
+  if (!target || width < Math.max(40, target.width * 0.03) || height < Math.max(40, target.height * 0.03)) {
+    state.cropSelection = state.cropPreviousSelection;
+    showToast("La zone tracée est trop petite. Dessinez un rectangle plus grand.");
+  } else {
+    updateCropSelection(point);
+  }
+  state.cropDragStart = null;
+  state.cropPreviousSelection = null;
+  if (target) renderOverlay(target);
+  render();
+});
+
+elements.overlay.addEventListener("pointercancel", () => {
+  if (!state.cropMode) return;
+  state.cropSelection = state.cropPreviousSelection;
+  state.cropDragStart = null;
+  state.cropPreviousSelection = null;
+  render();
+});
+
+elements.overlay.addEventListener("pointerleave", () => {
+  if (state.cropMode) return;
+  state.cursorPoint = null;
+  const cursor = elements.overlay.querySelector(".overlay-cursor");
+  if (cursor) cursor.remove();
+});
+
+elements.imagePicker.addEventListener("change", async (event) => {
+  const files = Array.from(event.target.files || []);
+  event.target.value = "";
+  await addFiles(files);
+});
+
+elements.cameraPicker.addEventListener("change", async (event) => {
+  const files = Array.from(event.target.files || []);
+  event.target.value = "";
+  await addFiles(files);
+});
+
+async function addFiles(files) {
+  const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+  if (imageFiles.length !== files.length) {
+    showToast("Certains fichiers n’ont pas été ajoutés : seuls les formats image sont acceptés.");
+  }
+  if (imageFiles.length === 0) {
+    if (files.length === 0) return;
+    return;
+  }
+
+  const loaded = await Promise.all(imageFiles.map((file) => new Promise((resolve) => {
+    const id = state.nextId++;
+    const name = file.name || `Photo ${id}`;
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => resolve({
+      id,
+      name,
+      url,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      center: null,
+      outerRadiusPx: null,
+      shots: [],
+      analysisNote: null
+    });
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    image.src = url;
+  })));
+
+  const validTargets = loaded.filter(Boolean);
+  state.targets.push(...validTargets);
+  if (validTargets.length) {
+    state.activeId = validTargets[0].id;
+    state.mode = "center";
+    state.cursorPoint = null;
+    render();
+  }
+  if (validTargets.length !== imageFiles.length) {
+    showToast("Au moins une image n’a pas pu être ouverte. Essayez un fichier JPG ou PNG.");
+  }
+}
+
+document.getElementById("empty-import").addEventListener("click", () => elements.imagePicker.click());
+document.getElementById("empty-camera").addEventListener("click", openCamera);
+document.getElementById("add-images").addEventListener("click", () => elements.imagePicker.click());
+document.getElementById("take-photo").addEventListener("click", openCamera);
+document.getElementById("close-camera").addEventListener("click", () => elements.cameraDialog.close());
+elements.cameraDialog.addEventListener("close", stopCamera);
+elements.cameraDialog.addEventListener("cancel", stopCamera);
+elements.cameraFallback.addEventListener("click", () => {
+  elements.cameraDialog.close();
+  elements.cameraPicker.click();
+});
+elements.capturePhoto.addEventListener("click", async () => {
+  try {
+    const photo = await captureCameraFrame();
+    elements.cameraDialog.close();
+    await addFiles([photo]);
+  } catch (error) {
+    elements.cameraStatus.textContent = `La capture a échoué : ${error.message}`;
+  }
+});
+
+elements.targetSelect.addEventListener("change", () => {
+  state.activeId = Number(elements.targetSelect.value);
+  state.cursorPoint = null;
+  const target = activeTarget();
+  state.mode = target && !target.center ? "center" : target && !target.outerRadiusPx ? "radius" : "shots";
+  render();
+});
+
+elements.cropButton.addEventListener("click", () => {
+  startCropMode().catch((error) => showToast(`Détection automatique impossible : ${error.message}`));
+});
+elements.analyzeButton.addEventListener("click", analyzeTarget);
+elements.cropCancel.addEventListener("click", cancelCropMode);
+elements.cropApply.addEventListener("click", () => {
+  applyCrop().catch((error) => showToast(`Le recadrage a échoué : ${error.message}`));
+});
+elements.centerButton.addEventListener("click", () => setMode("center"));
+elements.radiusButton.addEventListener("click", () => setMode("radius"));
+elements.shotsButton.addEventListener("click", () => setMode("shots"));
+elements.undoButton.addEventListener("click", () => {
+  const target = activeTarget();
+  if (target) {
+    target.shots.pop();
+    if (target.analysisNote) {
+      target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
+    }
+    render();
+  }
+});
+elements.clearButton.addEventListener("click", () => {
+  const target = activeTarget();
+  if (target && window.confirm("Effacer tous les impacts de ce carton ?")) {
+    target.shots = [];
+    target.analysisNote = null;
+    render();
+  }
+});
+elements.saveSeries.addEventListener("click", saveCurrentSeries);
+
+window.addEventListener("resize", () => {
+  const target = activeTarget();
+  if (target) resizeStage(target);
+});
+
+state.savedSeries = loadSavedSeries();
+render();
+if (state.savedSeriesLoadError) showToast(state.savedSeriesLoadError);
+
+if ("serviceWorker" in navigator && window.isSecureContext && location.protocol !== "file:") {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch((error) => {
+      console.error("Impossible d’activer le mode hors ligne :", error);
+    });
+  });
+}
