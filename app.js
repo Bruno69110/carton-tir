@@ -673,7 +673,43 @@ function isSavedMatch(value) {
     && typeof value.id === "string"
     && typeof value.date === "string"
     && Number.isFinite(Date.parse(value.date))
-    && (value.status === "active" || value.status === "completed");
+    && (value.status === "active" || value.status === "completed")
+    && (value.cartonNumberStart === undefined
+      ? value.cartonNumberEnd === undefined && value.nextCartonNumber === undefined
+      : isCartonNumber(value.cartonNumberStart)
+        && isCartonNumber(value.cartonNumberEnd)
+        && Number(value.cartonNumberEnd) >= Number(value.cartonNumberStart)
+        && (value.nextCartonNumber === null || isCartonNumber(value.nextCartonNumber)));
+}
+
+function isCartonNumber(value) {
+  return typeof value === "string" && /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
+function hasMatchCartonRange(match) {
+  return isCartonNumber(match.cartonNumberStart) && isCartonNumber(match.cartonNumberEnd);
+}
+
+function nextMatchCartonNumber(match) {
+  if (!hasMatchCartonRange(match)) return undefined;
+  return match.nextCartonNumber === undefined ? match.cartonNumberStart : match.nextCartonNumber;
+}
+
+function cartonNumberPaddingWidth(first, last) {
+  const firstNumber = Number(first);
+  const lastNumber = Number(last);
+  const hasLeadingZero = first.length > String(firstNumber).length
+    || last.length > String(lastNumber).length;
+  return hasLeadingZero ? Math.max(first.length, last.length) : 0;
+}
+
+function incrementMatchCartonNumber(match, current) {
+  const next = Number(current) + 1;
+  if (next > Number(match.cartonNumberEnd)) return null;
+  return String(next).padStart(
+    cartonNumberPaddingWidth(match.cartonNumberStart, match.cartonNumberEnd),
+    "0"
+  );
 }
 
 function loadSavedData() {
@@ -804,6 +840,7 @@ function renderSavedMatches() {
   elements.addSeriesToMatch.disabled = !activeMatch
     || !target
     || target.shots.length === 0
+    || (activeMatch && hasMatchCartonRange(activeMatch) && nextMatchCartonNumber(activeMatch) === null)
     || state.cropMode
     || state.analysisBusy;
 
@@ -814,12 +851,16 @@ function renderSavedMatches() {
     const totals = matchTotals(activeMatch);
     const countLabel = `${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs`;
     const totalLabel = `${totals.integerTotal} pts (${formatDecimal(totals.decimalTotal)})`;
+    const nextCartonNumber = nextMatchCartonNumber(activeMatch);
+    const cartonRangeLabel = hasMatchCartonRange(activeMatch)
+      ? ` · cartons N° ${activeMatch.cartonNumberStart}–${activeMatch.cartonNumberEnd}${nextCartonNumber === null ? " · plage épuisée" : ` · prochain N° ${nextCartonNumber}`}`
+      : "";
     if (totals.shotCount > MATCH_SHOT_LIMIT) {
-      elements.matchSummary.textContent = `Match en cours · ${countLabel} · ${totalLabel} · dépassement de ${totals.shotCount - MATCH_SHOT_LIMIT} plomb(s).`;
+      elements.matchSummary.textContent = `Match en cours · ${countLabel} · ${totalLabel} · dépassement de ${totals.shotCount - MATCH_SHOT_LIMIT} plomb(s)${cartonRangeLabel}.`;
       elements.matchSummary.classList.add("is-over-limit");
     } else {
       const completionLabel = totals.shotCount === MATCH_SHOT_LIMIT ? " · objectif atteint" : "";
-      elements.matchSummary.textContent = `Match en cours · ${countLabel} · ${totalLabel} · ${totals.seriesCount} carton(s)${completionLabel}.`;
+      elements.matchSummary.textContent = `Match en cours · ${countLabel} · ${totalLabel} · ${totals.seriesCount} carton(s)${completionLabel}${cartonRangeLabel}.`;
       elements.matchSummary.classList.remove("is-over-limit");
     }
   }
@@ -850,6 +891,12 @@ function renderSavedMatches() {
     status.className = "match-entry-status";
     status.textContent = match.status === "active" ? "En cours" : "Terminé";
     details.append(date, status);
+    if (hasMatchCartonRange(match)) {
+      const range = document.createElement("span");
+      range.className = "match-entry-range";
+      range.textContent = `Cartons N° ${match.cartonNumberStart}–${match.cartonNumberEnd}`;
+      details.appendChild(range);
+    }
 
     const scores = document.createElement("span");
     scores.className = "match-entry-scores";
@@ -863,9 +910,13 @@ function renderSavedMatches() {
   });
 }
 
-function createSavedSeries(target, matchId) {
+function createSavedSeries(target, matchId, cartonNumberOverride) {
   const shots = scoresFor(target);
-  const cartonNumber = typeof target.cartonNumber === "string" ? target.cartonNumber.trim() : "";
+  const cartonNumber = typeof cartonNumberOverride === "string"
+    ? cartonNumberOverride
+    : typeof target.cartonNumber === "string"
+      ? target.cartonNumber.trim()
+      : "";
   return {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     date: new Date().toISOString(),
@@ -878,32 +929,44 @@ function createSavedSeries(target, matchId) {
   };
 }
 
-function startNewMatch() {
+async function startNewMatch() {
   const activeMatch = activeSavedMatch();
-  let matches = state.savedMatches;
   if (activeMatch) {
     const totals = matchTotals(activeMatch);
     if (totals.shotCount > 0 && totals.shotCount < MATCH_SHOT_LIMIT
       && !window.confirm(`Le match actuel compte ${totals.shotCount} plomb(s). Le terminer et en démarrer un nouveau ?`)) {
       return;
     }
+  }
+
+  const cartonRange = await requestMatchCartonRange();
+  if (!cartonRange) return;
+
+  let matches = state.savedMatches;
+  if (activeMatch) {
     matches = state.savedMatches.filter((match) => match.id !== activeMatch.id);
-    if (totals.shotCount > 0) {
+    if (matchTotals(activeMatch).shotCount > 0) {
       matches = [{ ...activeMatch, status: "completed" }, ...matches];
     }
   }
-
   const nextMatch = {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     date: new Date().toISOString(),
-    status: "active"
+    status: "active",
+    ...(cartonRange.manual ? {} : {
+      cartonNumberStart: cartonRange.first,
+      cartonNumberEnd: cartonRange.last,
+      nextCartonNumber: cartonRange.first
+    })
   };
   const updatedMatches = [nextMatch, ...matches];
   if (!persistSavedData(state.savedSeries, updatedMatches)) return;
   state.savedMatches = updatedMatches;
-  renderSavedMatches();
-  renderSavedSeries();
-  showToast("Nouveau match de 60 plombs démarré.");
+  render();
+  const rangeLabel = hasMatchCartonRange(nextMatch)
+    ? ` · cartons ${nextMatch.cartonNumberStart} à ${nextMatch.cartonNumberEnd}`
+    : "";
+  showToast(`Nouveau match de 60 plombs démarré${rangeLabel}.`);
 }
 
 function saveCurrentSeries() {
@@ -924,14 +987,26 @@ function addSeriesToActiveMatch() {
   const match = activeSavedMatch();
   if (!target || target.shots.length === 0 || !match) return;
 
-  const series = createSavedSeries(target, match.id);
+  const cartonNumber = nextMatchCartonNumber(match);
+  if (cartonNumber === null) {
+    showToast(`La plage de cartons N° ${match.cartonNumberStart} à ${match.cartonNumberEnd} est épuisée.`);
+    return;
+  }
+  const series = createSavedSeries(target, match.id, cartonNumber);
   const updatedSeries = [series, ...state.savedSeries];
-  if (!persistSavedData(updatedSeries, state.savedMatches)) return;
+  const updatedMatches = cartonNumber === undefined
+    ? state.savedMatches
+    : state.savedMatches.map((item) => item.id === match.id
+      ? { ...item, nextCartonNumber: incrementMatchCartonNumber(match, cartonNumber) }
+      : item);
+  if (!persistSavedData(updatedSeries, updatedMatches)) return;
+  if (cartonNumber !== undefined) target.cartonNumber = cartonNumber;
   state.savedSeries = updatedSeries;
-  renderSavedSeries();
-  renderSavedMatches();
+  state.savedMatches = updatedMatches;
+  render();
   const totals = matchTotals(match);
-  showToast(`Série ajoutée au match : ${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs.`);
+  const cartonLabel = cartonNumber === undefined ? "" : ` · carton N° ${cartonNumber}`;
+  showToast(`Série ajoutée au match${cartonLabel} : ${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs.`);
 }
 
 function exportSavedSeries() {
@@ -1838,24 +1913,14 @@ async function addFiles(files) {
     state.mode = "center";
     state.cursorPoint = null;
     render();
-    if (validTargets.length > 1) {
-      const range = await requestCartonNumberRange(validTargets);
-      if (range) {
-        validTargets.forEach((target, index) => {
-          target.cartonNumber = String(range.first + index).padStart(range.paddingWidth, "0");
-        });
-        render();
-        showToast(`Numéros ${validTargets[0].cartonNumber} à ${validTargets[validTargets.length - 1].cartonNumber} attribués.`);
-      }
-    }
   }
   if (validTargets.length !== imageFiles.length) {
     showToast("Au moins une image n’a pas pu être ouverte. Essayez un fichier JPG ou PNG.");
   }
 }
 
-function requestCartonNumberRange(targets) {
-  elements.numberRangeCopy.textContent = `${targets.length} images ont été ajoutées. Si les cartons se suivent, indiquez les numéros des deux extrémités ; ils seront attribués dans l’ordre des fichiers. L’intervalle doit contenir exactement ${targets.length} numéros.`;
+function requestMatchCartonRange() {
+  elements.numberRangeCopy.textContent = "Indiquez les numéros du premier et du dernier carton du match. Chaque numéro sera attribué au prochain carton ajouté au match. La numérotation peut varier selon le club.";
   elements.numberRangeFirst.value = "";
   elements.numberRangeLast.value = "";
   elements.numberRangeError.textContent = "";
@@ -1865,7 +1930,13 @@ function requestCartonNumberRange(targets) {
     const handleClose = () => {
       elements.numberRangeForm.removeEventListener("submit", handleSubmit);
       elements.skipNumberRange.removeEventListener("click", handleSkip);
-      resolve(elements.numberRangeDialog.returnValue === "assign" ? selectedRange : null);
+      if (elements.numberRangeDialog.returnValue === "assign") {
+        resolve(selectedRange);
+      } else if (elements.numberRangeDialog.returnValue === "manual") {
+        resolve({ manual: true });
+      } else {
+        resolve(null);
+      }
     };
     const handleSubmit = (event) => {
       event.preventDefault();
@@ -1882,17 +1953,7 @@ function requestCartonNumberRange(targets) {
         elements.numberRangeError.textContent = "Le numéro du dernier carton doit être supérieur ou égal au premier.";
         return;
       }
-      if (last - first + 1 !== targets.length) {
-        elements.numberRangeError.textContent = `Cet intervalle doit couvrir exactement ${targets.length} cartons. Vérifiez les numéros ou choisissez la saisie manuelle.`;
-        return;
-      }
-
-      const hasLeadingZero = firstText.length > String(first).length
-        || lastText.length > String(last).length;
-      selectedRange = {
-        first,
-        paddingWidth: hasLeadingZero ? Math.max(firstText.length, lastText.length) : 0
-      };
+      selectedRange = { first: firstText, last: lastText };
       elements.numberRangeDialog.close("assign");
     };
     const handleSkip = () => elements.numberRangeDialog.close("manual");

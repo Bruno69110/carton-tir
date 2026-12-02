@@ -272,6 +272,7 @@ select {
 .match-entry-details { min-width: 0; }
 .match-entry-date { display: block; color: #929a92; font-size: 8px; }
 .match-entry-status { display: block; margin-top: 2px; color: #68746a; font-size: 8px; }
+.match-entry-range { display: block; margin-top: 2px; color: #68746a; font-size: 8px; }
 .match-entry-scores { flex: 0 0 auto; color: #38433b; text-align: right; white-space: nowrap; }
 .match-entry-scores strong { display: block; }
 .match-entry-scores span { color: var(--green); font-weight: 700; }
