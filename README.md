@@ -17,11 +17,12 @@ L’hébergement ne reçoit que les fichiers de l’application. Les photos sont
 
 1. Importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton).
 2. Facultatif : sélectionner « Recadrer ». L’application propose une zone autour du disque noir central ; glisser sur l’image permet de redessiner la zone. « Créer le recadrage » ajoute une nouvelle image et conserve l’original.
-3. Facultatif : cliquer sur « Analyser » pour estimer le centre et la taille de la cible et repérer les impacts contrastés. Les grandes zones peuvent être réparties approximativement en plusieurs repères ; vérifier les positions et le nombre, puis corriger manuellement si nécessaire.
-4. Si l’analyse ne convient pas, cliquer au centre de la cible, puis sur le bord extérieur du cercle 1. Le bord extérieur noir du cercle 7 peut aussi servir de repère : l’application le convertit en cercle 1 quand elle reconnaît le disque noir.
-5. Sélectionner « Impacts » et cliquer au centre de chaque impact ; le curseur circulaire représente un diamètre de 4,5 mm à l’échelle du carton.
-6. Consulter les points entiers et décimaux, puis cliquer sur « Enregistrer la série » pour la conserver sur cet appareil.
-7. Supprimer un impact avec « × » ou une série de l’historique avec son bouton de suppression.
+3. Utiliser les boutons − et + sur la photo pour zoomer uniquement l’image et les repères ; toucher le pourcentage pour revenir à 100 %. Le recadrage automatique peut d’abord recentrer la cible.
+4. Facultatif : cliquer sur « Analyser » pour estimer le centre et la taille de la cible et repérer les impacts contrastés. Les grandes zones peuvent être réparties approximativement en plusieurs repères ; vérifier les positions et le nombre, puis corriger manuellement si nécessaire.
+5. Si l’analyse ne convient pas, cliquer au centre de la cible, puis sur le bord extérieur du cercle 1. Le bord extérieur noir du cercle 7 peut aussi servir de repère : l’application le convertit en cercle 1 quand elle reconnaît le disque noir.
+6. Sélectionner « Impacts » et cliquer au centre de chaque impact ; le curseur circulaire représente un diamètre de 4,5 mm à l’échelle du carton.
+7. Consulter les points entiers et décimaux, puis cliquer sur « Enregistrer la série » pour la conserver sur cet appareil.
+8. Supprimer un impact avec « × » ou une série de l’historique avec son bouton de suppression.
 
 Sur téléphone, le repère de pointage apparaît au-dessus du doigt. Maintenir le doigt, glisser pour ajuster le repère, puis le relâcher pour valider.
 

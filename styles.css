@@ -158,8 +158,12 @@ select {
   background: #f8f9f6;
 }
 .image-stage.empty { min-height: 350px; }
-.image-stage img { display: block; width: 100%; height: 100%; object-fit: fill; border-radius: 9px; }
-.target-overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; touch-action: none; }
+.image-stage img { display: block; width: 100%; height: 100%; object-fit: fill; border-radius: 9px; transform-origin: center; }
+.target-overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; touch-action: none; transform-origin: center; }
+.image-zoom-controls { position: absolute; right: 8px; bottom: 8px; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid rgba(32,39,34,.16); border-radius: 9px; background: rgba(255,255,255,.94); box-shadow: 0 2px 8px rgba(20,30,22,.16); }
+.zoom-button, .zoom-level { min-width: 38px; height: 38px; padding: 0 8px; border: 1px solid #e4e9e1; border-radius: 6px; background: white; color: #344239; font-size: 18px; font-weight: 700; }
+.zoom-level { min-width: 58px; font-size: 11px; }
+.zoom-button:disabled, .zoom-level:disabled { opacity: .48; }
 .target-overlay.mode-center, .target-overlay.mode-radius, .target-overlay.mode-shots { cursor: none; }
 .target-overlay circle, .target-overlay line { vector-effect: non-scaling-stroke; }
 .overlay-calibration { fill: none; stroke: #8bc17c; stroke-width: 1.5; stroke-dasharray: 6 5; pointer-events: none; }

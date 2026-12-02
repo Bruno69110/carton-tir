@@ -9,6 +9,9 @@ const UNCERTAINTY_BAND_MM = 0.75;
 const MAX_AUTO_DETECTED_SHOTS = 10;
 const MAX_SPLIT_SHOTS_PER_COMPONENT = 3;
 const TOUCH_POINTER_OFFSET_PX = 48;
+const MIN_IMAGE_ZOOM = 1;
+const MAX_IMAGE_ZOOM = 4;
+const IMAGE_ZOOM_STEP = 0.5;
 const SAVED_SERIES_KEY = "carton.saved-series.v1";
 
 const state = {
@@ -47,6 +50,10 @@ const elements = {
   emptyState: document.getElementById("empty-state"),
   image: document.getElementById("target-image"),
   overlay: document.getElementById("target-overlay"),
+  zoomControls: document.getElementById("image-zoom-controls"),
+  zoomOut: document.getElementById("zoom-out"),
+  zoomIn: document.getElementById("zoom-in"),
+  zoomReset: document.getElementById("zoom-reset"),
   imageName: document.getElementById("image-name"),
   imageDimensions: document.getElementById("image-dimensions"),
   stepNumber: document.getElementById("step-number"),
@@ -1022,6 +1029,7 @@ function render() {
       elements.image.dataset.targetId = String(target.id);
     }
     resizeStage(target);
+    renderImageZoom(target);
     renderOverlay(target);
   } else {
     elements.image.removeAttribute("src");
@@ -1030,6 +1038,7 @@ function render() {
     elements.stage.style.aspectRatio = "";
     elements.stage.style.minHeight = "";
     elements.stage.style.maxHeight = "";
+    renderImageZoom(null);
   }
 
   elements.centerButton.disabled = !hasTarget || state.cropMode || state.analysisBusy;
@@ -1053,6 +1062,26 @@ function render() {
   renderCalibration(target);
   renderShotList(target);
   renderSavedSeries();
+}
+
+function renderImageZoom(target) {
+  const zoom = target && Number.isFinite(target.zoom) ? target.zoom : MIN_IMAGE_ZOOM;
+  const transform = target && zoom !== MIN_IMAGE_ZOOM ? `scale(${zoom})` : "";
+  elements.image.style.transform = transform;
+  elements.overlay.style.transform = transform;
+  elements.zoomControls.hidden = !target;
+  elements.zoomReset.textContent = `${Math.round(zoom * 100)} %`;
+  elements.zoomOut.disabled = !target || zoom <= MIN_IMAGE_ZOOM;
+  elements.zoomIn.disabled = !target || zoom >= MAX_IMAGE_ZOOM;
+  elements.zoomReset.disabled = !target || zoom === MIN_IMAGE_ZOOM;
+}
+
+function changeImageZoom(amount) {
+  const target = activeTarget();
+  if (!target) return;
+  const currentZoom = Number.isFinite(target.zoom) ? target.zoom : MIN_IMAGE_ZOOM;
+  target.zoom = Math.max(MIN_IMAGE_ZOOM, Math.min(MAX_IMAGE_ZOOM, currentZoom + amount));
+  render();
 }
 
 function getOverlayPoint(event, target, verticalOffsetPx = 0) {
@@ -1327,7 +1356,8 @@ async function addFiles(files) {
       center: null,
       outerRadiusPx: null,
       shots: [],
-      analysisNote: null
+      analysisNote: null,
+      zoom: MIN_IMAGE_ZOOM
     });
     image.onerror = () => {
       URL.revokeObjectURL(url);
@@ -1375,6 +1405,15 @@ elements.targetSelect.addEventListener("change", () => {
   state.cursorPoint = null;
   const target = activeTarget();
   state.mode = target && !target.center ? "center" : target && !target.outerRadiusPx ? "radius" : "shots";
+  render();
+});
+
+elements.zoomOut.addEventListener("click", () => changeImageZoom(-IMAGE_ZOOM_STEP));
+elements.zoomIn.addEventListener("click", () => changeImageZoom(IMAGE_ZOOM_STEP));
+elements.zoomReset.addEventListener("click", () => {
+  const target = activeTarget();
+  if (!target) return;
+  target.zoom = MIN_IMAGE_ZOOM;
   render();
 });
 
