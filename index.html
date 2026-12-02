@@ -156,8 +156,9 @@
               <span class="saved-count" id="saved-count">0</span>
             </div>
             <div class="saved-history-actions">
-              <button class="button button-light saved-export-button" id="export-saved-series" type="button" disabled>Exporter l’historique</button>
-              <span>Fichier JSON, sans les photos.</span>
+              <button class="button button-light saved-export-button" id="export-saved-series" type="button" disabled>Exporter la sauvegarde (JSON)</button>
+              <button class="button button-light saved-export-button" id="export-saved-series-csv" type="button" disabled>Exporter pour Excel (CSV)</button>
+              <span>Les exports ne contiennent pas les photos.</span>
             </div>
             <ol class="saved-list" id="saved-list">
               <li class="saved-list-empty">Aucune série enregistrée.</li>
@@ -178,7 +179,7 @@
 
       <section class="prototype-note">
         <span class="note-icon" aria-hidden="true">i</span>
-        <p><strong>Détection expérimentale :</strong> « Analyser » estime le centre et la taille de la cible, repère les perforations contrastées et répartit approximativement les grandes zones en plusieurs impacts. Un « ? » sur le carton et dans la grille signale un centre estimé ou un impact proche d’une ligne de score ; vérifiez-le sur l’image. Le calcul tient compte d’un trou de 4,5 mm et attribue la valeur supérieure quand son bord touche une ligne.</p>
+        <p><strong>Détection expérimentale :</strong> « Analyser » estime le centre et la taille de la cible, cherche les trous clairs ou sombres par contraste local, puis répartit approximativement les grandes zones en plusieurs impacts. La détection peut manquer ou ajouter un repère : vérifiez toujours le nombre et la position sur la photo avant d’enregistrer. Un « ? » sur le carton et dans la grille signale un centre estimé ou un impact proche d’une ligne de score. Le calcul tient compte d’un trou de 4,5 mm et attribue la valeur supérieure quand son bord touche une ligne.</p>
       </section>
     </main>
 
