@@ -138,20 +138,17 @@ function scoreShot(target, point) {
   }
   const withUncertainty = (integer, decimal) => ({ integer, decimal, uncertaintyReasons });
 
-  if (distanceMm > OUTER_RING_RADIUS_MM) {
+  if (distanceMm > OUTER_RING_RADIUS_MM + 1e-9) {
     return withUncertainty(0, 0);
   }
 
-  if (distanceMm <= TEN_RING_RADIUS_MM) {
-    const decimal = 10.9 - (distanceMm / TEN_RING_RADIUS_MM) * 0.9;
-    return withUncertainty(10, Math.round(decimal * 10) / 10);
-  }
-
-  const ringIndex = Math.ceil((distanceMm - TEN_RING_RADIUS_MM) / RING_WIDTH_MM);
-  const ringInnerRadius = TEN_RING_RADIUS_MM + (ringIndex - 1) * RING_WIDTH_MM;
-  const positionInRing = (distanceMm - ringInnerRadius) / RING_WIDTH_MM;
-  const integer = Math.max(1, 10 - ringIndex);
-  const decimal = integer + 0.9 * (1 - positionInRing);
+  const integer = distanceMm <= TEN_RING_RADIUS_MM
+    ? 10
+    : Math.max(1, 10 - Math.ceil((distanceMm - TEN_RING_RADIUS_MM) / RING_WIDTH_MM - 1e-9));
+  // Règle ISSF pistolet 10 m : 11 − (distance centre du plomb / centre cible) / 8 mm,
+  // tronquée au dixième et plafonnée à 10,9.
+  const issfDecimal = Math.floor((11 - centerDistanceMm / RING_WIDTH_MM) * 10 + 1e-9) / 10;
+  const decimal = Math.min(integer + 0.9, Math.max(integer, issfDecimal));
   return withUncertainty(integer, Math.round(decimal * 10) / 10);
 }
 
@@ -599,6 +596,7 @@ async function analyzeTarget() {
     target.center = geometry.center;
     target.outerRadiusPx = geometry.outerRadiusPx;
     target.shots = detections.shots;
+    markTargetChanged(target);
     state.mode = "shots";
     state.cursorPoint = null;
     const zones = detections.componentCount;
@@ -627,6 +625,20 @@ async function analyzeTarget() {
 
 function scoresFor(target) {
   return target.shots.map((point) => scoreShot(target, point)).filter(Boolean);
+}
+
+function hasScoredShots(target) {
+  return Boolean(target && target.center && target.outerRadiusPx && target.shots.length > 0);
+}
+
+// Toute modification du pointage autorise à nouveau l’enregistrement / l’ajout au match.
+function markTargetChanged(target) {
+  target.savedSeriesId = null;
+  target.matchSeriesId = null;
+}
+
+function isSeriesStillSaved(seriesId) {
+  return Boolean(seriesId) && state.savedSeries.some((series) => series.id === seriesId);
 }
 
 function impactGroup(target) {
@@ -838,8 +850,8 @@ function renderSavedMatches() {
   elements.startMatch.textContent = activeMatch ? "Nouveau match" : "Démarrer un match";
   elements.startMatch.disabled = state.cropMode || state.analysisBusy;
   elements.addSeriesToMatch.disabled = !activeMatch
-    || !target
-    || target.shots.length === 0
+    || !hasScoredShots(target)
+    || isSeriesStillSaved(target.matchSeriesId)
     || (activeMatch && hasMatchCartonRange(activeMatch) && nextMatchCartonNumber(activeMatch) === null)
     || state.cropMode
     || state.analysisBusy;
@@ -971,21 +983,25 @@ async function startNewMatch() {
 
 function saveCurrentSeries() {
   const target = activeTarget();
-  if (!target || target.shots.length === 0) return;
+  if (!hasScoredShots(target) || isSeriesStillSaved(target.savedSeriesId)) return;
 
   const series = createSavedSeries(target, null);
   const updatedSeries = [series, ...state.savedSeries];
   if (!persistSavedData(updatedSeries, state.savedMatches)) return;
   state.savedSeries = updatedSeries;
-  renderSavedSeries();
-  renderSavedMatches();
+  target.savedSeriesId = series.id;
+  render();
   showToast("Série enregistrée sur cet appareil.");
 }
 
 function addSeriesToActiveMatch() {
   const target = activeTarget();
   const match = activeSavedMatch();
-  if (!target || target.shots.length === 0 || !match) return;
+  if (!hasScoredShots(target) || !match) return;
+  if (isSeriesStillSaved(target.matchSeriesId)) {
+    showToast("Ce carton a déjà été ajouté au match.");
+    return;
+  }
 
   const cartonNumber = nextMatchCartonNumber(match);
   if (cartonNumber === null) {
@@ -1001,6 +1017,7 @@ function addSeriesToActiveMatch() {
       : item);
   if (!persistSavedData(updatedSeries, updatedMatches)) return;
   if (cartonNumber !== undefined) target.cartonNumber = cartonNumber;
+  target.matchSeriesId = series.id;
   state.savedSeries = updatedSeries;
   state.savedMatches = updatedMatches;
   render();
@@ -1442,6 +1459,7 @@ function renderShotList(target) {
     remove.textContent = "×";
     remove.addEventListener("click", () => {
       target.shots.splice(index, 1);
+      markTargetChanged(target);
       if (target.analysisNote) {
         target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
       }
@@ -1587,7 +1605,13 @@ function render() {
   elements.takePhoto.disabled = state.cropMode || state.analysisBusy;
   elements.undoButton.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
   elements.clearButton.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
-  elements.saveSeries.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
+  elements.saveSeries.disabled = !hasScoredShots(target)
+    || isSeriesStillSaved(target.savedSeriesId)
+    || state.cropMode
+    || state.analysisBusy;
+  elements.saveSeries.textContent = target && hasScoredShots(target) && isSeriesStillSaved(target.savedSeriesId)
+    ? "Série enregistrée ✓"
+    : "Enregistrer la série";
   elements.centerButton.classList.toggle("is-active", state.mode === "center" && hasTarget);
   elements.radiusButton.classList.toggle("is-active", state.mode === "radius" && hasTarget);
   elements.shotsButton.classList.toggle("is-active", state.mode === "shots" && hasTarget);
@@ -1627,6 +1651,7 @@ function getOverlayPoint(event, target, verticalOffsetPx = 0) {
 
 function commitOverlayPoint(target, point, mode) {
   state.cursorPoint = point;
+  markTargetChanged(target);
 
   if (mode === "center") {
     target.center = point;
@@ -2029,6 +2054,7 @@ elements.undoButton.addEventListener("click", () => {
   const target = activeTarget();
   if (target) {
     target.shots.pop();
+    markTargetChanged(target);
     if (target.analysisNote) {
       target.analysisNote = "Repères modifiés manuellement. Vérifiez le nombre total de tirs avant d’enregistrer.";
     }
@@ -2040,6 +2066,7 @@ elements.clearButton.addEventListener("click", () => {
   if (target && window.confirm("Effacer tous les impacts de ce carton ?")) {
     target.shots = [];
     target.analysisNote = null;
+    markTargetChanged(target);
     render();
   }
 });
