@@ -10,7 +10,7 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <title>Carton — Tir 10 m</title>
     <link rel="stylesheet" href="styles.css">
-    <script src="app.js?v=9" defer></script>
+    <script src="app.js?v=10" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -30,13 +30,14 @@
         </div>
         <div class="discipline-card">
           <span class="discipline-icon" aria-hidden="true">◎</span>
-          <label class="discipline-choice" for="discipline-select">
-            <select id="discipline-select" aria-label="Discipline des prochains cartons">
-              <option value="pistolet-10m">Pistolet 10 m</option>
-              <option value="carabine-10m">Carabine 10 m</option>
-            </select>
+          <div class="discipline-choice">
+            <span class="discipline-choice-label">Arme des prochains cartons</span>
+            <div class="discipline-toggle" id="discipline-toggle" role="group" aria-label="Discipline des prochains cartons">
+              <button class="discipline-option is-selected" type="button" data-discipline="pistolet-10m" aria-pressed="true">Pistolet</button>
+              <button class="discipline-option" type="button" data-discipline="carabine-10m" aria-pressed="false">Carabine</button>
+            </div>
             <small id="discipline-help">Appliqué aux prochains cartons importés</small>
-          </label>
+          </div>
           <span class="discipline-tag" id="discipline-tag">BÊTA</span>
         </div>
       </section>

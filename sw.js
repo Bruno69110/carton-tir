@@ -1,9 +1,9 @@
-const CACHE_NAME = "carton-pistolet-shell-v9";
+const CACHE_NAME = "carton-pistolet-shell-v10";
 const APP_SHELL_URLS = [
   "./",
   "./index.html",
   "./styles.css",
-  "./app.js?v=9",
+  "./app.js?v=10",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

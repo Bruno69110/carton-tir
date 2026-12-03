@@ -1,6 +1,6 @@
 # Carton — Pistolet et carabine 10 m
 
-Prototype web adaptatif pour pointer des cartons de pistolet et de carabine 10 m depuis un ordinateur ou un téléphone. La discipline se choisit avant l’import ; elle s’applique aux prochains cartons, sans modifier ceux déjà chargés. Les images sont traitées dans le navigateur et ne sont envoyées à aucun serveur. La carabine est activable à titre expérimental, mais ses scores ne sont pas validés.
+Prototype web adaptatif pour pointer des cartons de pistolet et de carabine 10 m depuis un ordinateur ou un téléphone. Deux boutons permettent de choisir la discipline avant l’import ; elle s’applique aux prochains cartons, sans modifier ceux déjà chargés. L’accent de l’interface est vert pour le pistolet et bleu pour la carabine ; les couleurs des scores et des repères de visée restent inchangées. Les images sont traitées dans le navigateur et ne sont envoyées à aucun serveur. La carabine est activable à titre expérimental, mais ses scores ne sont pas validés.
 Les images et les impacts courants restent en mémoire le temps de la session ; recharger la page efface le pointage en cours. Les séries enregistrées sont conservées dans le stockage local du navigateur, sans la photo.
 
 ## Démarrer
@@ -21,7 +21,7 @@ L’hébergement ne reçoit que les fichiers de l’application. Les photos sont
 
 ## Utilisation
 
-1. Choisir la discipline pour les prochains cartons dans la carte en haut, puis importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton). Les cartons déjà importés gardent leur discipline.
+1. Choisir « Pistolet » ou « Carabine » dans les boutons de la carte en haut pour les prochains cartons, puis importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton). Les cartons déjà importés gardent leur discipline.
 2. Facultatif : sélectionner « Recadrer ». Le cadre bleu indique la zone proposée autour du disque noir central ; glisser sur l’image permet de dessiner une autre zone. « Créer le recadrage » ajoute une nouvelle image et conserve l’original.
 3. Utiliser les boutons − et + sur la photo pour zoomer uniquement l’image et les repères ; toucher le pourcentage pour revenir à 100 %. Le recadrage automatique peut d’abord recentrer la cible.
 4. Facultatif : cliquer sur « Analyser » pour estimer le centre et la taille de la cible, puis repérer les trous par contraste local : sombres sur le papier, clairs dans le disque noir. Les grandes zones peuvent être réparties approximativement en plusieurs repères ; vérifier les positions et le nombre, puis corriger manuellement si nécessaire.

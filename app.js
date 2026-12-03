@@ -143,7 +143,7 @@ function confirmShotCount(target) {
 }
 
 const elements = {
-  disciplineSelect: document.getElementById("discipline-select"),
+  disciplineToggle: document.getElementById("discipline-toggle"),
   disciplineHelp: document.getElementById("discipline-help"),
   disciplineTag: document.getElementById("discipline-tag"),
   disciplineWarning: document.getElementById("discipline-warning"),
@@ -234,7 +234,15 @@ function populateShotsPerCartonSelect(select, disciplineId, selectedValue, match
 
 function renderDisciplineChoice() {
   const discipline = DISCIPLINES[state.selectedDiscipline];
-  elements.disciplineSelect.value = state.selectedDiscipline;
+  elements.disciplineToggle.querySelectorAll("[data-discipline]").forEach((button) => {
+    const isSelected = button.dataset.discipline === state.selectedDiscipline;
+    button.classList.toggle("is-selected", isSelected);
+    button.setAttribute("aria-pressed", String(isSelected));
+  });
+  document.documentElement.classList.toggle(
+    "discipline-carabine",
+    state.selectedDiscipline === "carabine-10m"
+  );
   elements.disciplineHelp.textContent = state.selectedDiscipline === "carabine-10m"
     ? "Expérimental · scores non validés"
     : "Appliqué aux prochains cartons importés";
@@ -2543,8 +2551,10 @@ elements.capturePhoto.addEventListener("click", async () => {
   }
 });
 
-elements.disciplineSelect.addEventListener("change", () => {
-  const disciplineId = elements.disciplineSelect.value;
+elements.disciplineToggle.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-discipline]");
+  if (!button || !elements.disciplineToggle.contains(button)) return;
+  const disciplineId = button.dataset.discipline;
   const discipline = DISCIPLINES[disciplineId];
   if (!discipline || !discipline.enabled) {
     render();
