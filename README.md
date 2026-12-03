@@ -11,6 +11,8 @@ Ouvrir `index.html` dans un navigateur récent. Aucune installation ni dépendan
 
 Sur ordinateur avec Chrome ou Edge, le bouton « Surveiller un dossier » relie l’application au dossier où le logiciel du scanner enregistre ses images (JPEG couleur, 200 dpi conseillés). Toutes les 2 secondes, chaque nouvelle image est importée comme un carton et analysée automatiquement. Le carton en cours de vérification n’est jamais remplacé : les nouveaux scans attendent dans la liste. « Enregistrer la série » ou « Ajouter cette série au match » marque le carton d’un ✓ et affiche le suivant à vérifier ; en match, il reçoit le numéro suivant de la plage. Au démarrage, si le dossier contient déjà des images, l’application propose de les importer aussi. Le dossier est seulement lu : rien n’y est modifié ni supprimé.
 
+Les scans peuvent aussi arriver en PDF, par « + Ajouter » ou dans le dossier surveillé. Chaque page est convertie en image à 200 dpi ; les pages sans cible (verso d’un scan recto/verso, page blanche) sont ignorées automatiquement, et chaque page portant une cible devient un carton analysé. La bibliothèque de lecture PDF (pdf.js) est chargée depuis cdnjs au premier import d’un PDF : une connexion Internet est alors nécessaire, mais le PDF lui-même reste sur l’appareil.
+
 ## Installer sur Android
 
 L’application est une PWA : pour l’installer, publier tous les fichiers du dossier sur un hébergement statique HTTPS, puis ouvrir son adresse dans Chrome sur Android et choisir « Installer l’application » ou « Ajouter à l’écran d’accueil ». Ouvrir directement `index.html` sur le PC (`file://`) ne donne pas une adresse accessible au téléphone.

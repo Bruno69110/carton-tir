@@ -62,7 +62,7 @@
                   <span></span><i></i>
                 </div>
                 <h3>Un premier carton ?</h3>
-                <p>Importez une image pour commencer.<br>JPG, PNG ou photo prise sur le moment.</p>
+                <p>Importez une image pour commencer.<br>JPG, PNG, PDF de scan ou photo prise sur le moment.</p>
                 <div class="empty-actions">
                   <button class="button button-dark" id="empty-import" type="button">Choisir une image</button>
                   <button class="button button-light" id="empty-camera" type="button">Prendre une photo</button>
@@ -224,7 +224,7 @@
       <span>ISSF 10 m · Pistolet</span>
     </footer>
 
-    <input id="image-picker" type="file" accept="image/*" multiple hidden>
+    <input id="image-picker" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
     <input id="camera-picker" type="file" accept="image/*" capture="environment" hidden>
     <dialog class="camera-dialog" id="camera-dialog" aria-labelledby="camera-title">
       <div class="camera-dialog-content">

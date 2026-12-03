@@ -2043,13 +2043,132 @@ elements.cameraPicker.addEventListener("change", async (event) => {
   await addFiles(files);
 });
 
-async function addFiles(files, { activate = true } = {}) {
-  const imageFiles = files.filter((file) => file.type.startsWith("image/"));
-  if (imageFiles.length !== files.length) {
-    showToast("Certains fichiers n’ont pas été ajoutés : seuls les formats image sont acceptés.");
-  }
-  if (imageFiles.length === 0) return [];
+function isPdfFile(file) {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+}
 
+// Ajoute des images et des PDF ; renvoie les cartons créés.
+async function addFiles(files, { activate = true } = {}) {
+  const pdfFiles = files.filter(isPdfFile);
+  const imageFiles = files.filter((file) => !isPdfFile(file) && file.type.startsWith("image/"));
+  if (imageFiles.length + pdfFiles.length !== files.length) {
+    showToast("Certains fichiers n’ont pas été ajoutés : seuls les images (JPG, PNG) et les PDF sont acceptés.");
+  }
+
+  const added = imageFiles.length ? await addImageFiles(imageFiles, { activate }) : [];
+  for (const pdfFile of pdfFiles) {
+    try {
+      const pdfTargets = await importPdfFile(pdfFile);
+      if (activate && added.length === 0 && pdfTargets.length) {
+        selectTarget(pdfTargets[0]);
+        render();
+      }
+      added.push(...pdfTargets);
+    } catch (error) {
+      showToast(`Import du PDF « ${pdfFile.name} » impossible : ${error.message}`);
+    }
+  }
+  return added;
+}
+
+// ---- Import PDF : chaque page portant une cible devient un carton ----
+
+const PDFJS_BASE_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+const PDFJS_INTEGRITY = "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e";
+const PDF_RENDER_DPI = 200;
+const PDF_MAX_PAGE_SIDE_PX = 4000;
+let pdfJsLoading = null;
+
+// La bibliothèque PDF n’est chargée qu’au premier import d’un PDF ; le PDF reste sur l’appareil.
+function loadPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (!pdfJsLoading) {
+    pdfJsLoading = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = `${PDFJS_BASE_URL}pdf.min.js`;
+      script.integrity = PDFJS_INTEGRITY;
+      script.crossOrigin = "anonymous";
+      script.onload = () => {
+        if (!window.pdfjsLib) {
+          reject(new Error("la bibliothèque PDF n’a pas pu démarrer."));
+          return;
+        }
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = `${PDFJS_BASE_URL}pdf.worker.min.js`;
+        resolve(window.pdfjsLib);
+      };
+      script.onerror = () => {
+        pdfJsLoading = null;
+        reject(new Error("la lecture des PDF nécessite une connexion Internet lors du premier import."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return pdfJsLoading;
+}
+
+async function renderPdfPage(page) {
+  const baseViewport = page.getViewport({ scale: 1 });
+  const scale = Math.min(
+    PDF_RENDER_DPI / 72,
+    PDF_MAX_PAGE_SIDE_PX / Math.max(baseViewport.width, baseViewport.height)
+  );
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("impossible de préparer l’image de la page.");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: context, viewport }).promise;
+  return canvas;
+}
+
+async function importPdfFile(pdfFile) {
+  const pdfjs = await loadPdfJs();
+  const pdf = await pdfjs.getDocument({ data: await pdfFile.arrayBuffer() }).promise;
+  const baseName = (pdfFile.name || "Scan").replace(/\.pdf$/i, "");
+  const targets = [];
+  let skippedPages = 0;
+  try {
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      showToast(`PDF « ${baseName} » : page ${pageNumber}/${pdf.numPages}…`);
+      const page = await pdf.getPage(pageNumber);
+      const canvas = await renderPdfPage(page);
+      page.cleanup();
+      // Verso, page blanche… : sans disque noir, ce n’est pas une cible.
+      if (!detectTargetGeometry({ width: canvas.width, height: canvas.height }, canvas)) {
+        skippedPages += 1;
+        continue;
+      }
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+      if (!blob) throw new Error(`la page ${pageNumber} n’a pas pu être convertie.`);
+      const pageLabel = String(pageNumber).padStart(String(pdf.numPages).length, "0");
+      const file = new File([blob], `${baseName} - p${pageLabel}.jpg`, { type: "image/jpeg" });
+      const [target] = await addImageFiles([file], { activate: false });
+      if (!target) continue;
+      target.fromPdf = true;
+      try {
+        await runTargetAnalysis(target);
+      } catch (error) {
+        target.analysisNote = `Analyse automatique impossible : ${error.message} Calibrez ce carton manuellement.`;
+      }
+      targets.push(target);
+    }
+  } finally {
+    pdf.destroy();
+  }
+  render();
+  const skippedLabel = skippedPages
+    ? ` · ${skippedPages} page(s) sans cible ignorée(s) (verso ou page blanche)`
+    : "";
+  showToast(targets.length
+    ? `PDF « ${baseName} » : ${targets.length} carton(s) importé(s) et analysé(s)${skippedLabel}.`
+    : `Aucune cible trouvée dans le PDF « ${baseName} »${skippedLabel}.`);
+  return targets;
+}
+
+async function addImageFiles(imageFiles, { activate = true } = {}) {
   const loaded = await Promise.all(imageFiles.map((file) => new Promise((resolve) => {
     const id = state.nextId++;
     const name = file.name || `Photo ${id}`;
@@ -2096,7 +2215,7 @@ async function addFiles(files, { activate = true } = {}) {
 // ---- Surveillance d’un dossier de scans (Chrome / Edge sur ordinateur) ----
 
 const WATCH_INTERVAL_MS = 2000;
-const WATCHED_IMAGE_PATTERN = /\.(jpe?g|png|webp)$/i;
+const WATCHED_IMAGE_PATTERN = /\.(jpe?g|png|webp|pdf)$/i;
 
 function supportsFolderWatch() {
   return typeof window.showDirectoryPicker === "function";
@@ -2208,6 +2327,7 @@ async function importScannedFiles(files, watch) {
   const added = await addFiles(files, { activate });
   watch.received += added.length;
   for (const target of added) {
+    if (target.fromPdf) continue; // déjà analysé à l’import du PDF
     try {
       await runTargetAnalysis(target);
     } catch (error) {
