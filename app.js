@@ -6,8 +6,10 @@ const RING_WIDTH_MM = 8;
 const PELLET_RADIUS_MM = 2.25;
 const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
 const UNCERTAINTY_BAND_MM = 0.75;
-const MAX_AUTO_DETECTED_SHOTS = 10;
-const MAX_SPLIT_SHOTS_PER_COMPONENT = MAX_AUTO_DETECTED_SHOTS;
+const SHOTS_PER_CARTON_OPTIONS = [2, 5, 10];
+const DEFAULT_SHOTS_PER_CARTON = 10;
+const SHOTS_PER_CARTON_KEY = "carton.shots-per-carton.v1";
+const MAX_SPLIT_SHOTS_PER_COMPONENT = 10;
 const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
 const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const MATCH_SHOT_LIMIT = 60;
@@ -35,8 +37,44 @@ const state = {
   cameraStream: null,
   savedSeries: [],
   savedMatches: [],
-  savedSeriesLoadError: null
+  savedSeriesLoadError: null,
+  defaultShotsPerCarton: loadDefaultShotsPerCarton()
 };
+
+function normalizeShotsPerCarton(value) {
+  const number = Number(value);
+  return SHOTS_PER_CARTON_OPTIONS.includes(number) ? number : null;
+}
+
+function loadDefaultShotsPerCarton() {
+  try {
+    return normalizeShotsPerCarton(window.localStorage.getItem(SHOTS_PER_CARTON_KEY))
+      || DEFAULT_SHOTS_PER_CARTON;
+  } catch (error) {
+    return DEFAULT_SHOTS_PER_CARTON;
+  }
+}
+
+function setDefaultShotsPerCarton(value) {
+  state.defaultShotsPerCarton = value;
+  try {
+    window.localStorage.setItem(SHOTS_PER_CARTON_KEY, String(value));
+  } catch (error) {
+    // Préférence de confort : sans stockage, la valeur reste valable pour la session.
+  }
+}
+
+function expectedShotsFor(target) {
+  return normalizeShotsPerCarton(target && target.expectedShots) || state.defaultShotsPerCarton;
+}
+
+// Demande confirmation si le nombre de tirs pointés ne correspond pas au carton.
+function confirmShotCount(target) {
+  const expected = expectedShotsFor(target);
+  const count = scoresFor(target).length;
+  if (count === expected) return true;
+  return window.confirm(`Ce carton compte ${count} tir(s) pointé(s) pour ${expected} plombs attendus. Continuer quand même ?`);
+}
 
 const elements = {
   imagePicker: document.getElementById("image-picker"),
@@ -88,6 +126,8 @@ const elements = {
   integerTotal: document.getElementById("integer-total"),
   decimalTotal: document.getElementById("decimal-total"),
   cartonNumber: document.getElementById("carton-number"),
+  shotsPerCarton: document.getElementById("shots-per-carton"),
+  matchShotsPerCarton: document.getElementById("match-shots-per-carton"),
   saveSeries: document.getElementById("save-series"),
   startMatch: document.getElementById("start-match"),
   matchSummary: document.getElementById("match-summary"),
@@ -263,7 +303,7 @@ async function detectTargetCrop(target) {
   return geometry ? geometry.crop : null;
 }
 
-function detectImpactComponents(target, image, geometry) {
+function detectImpactComponents(target, image, geometry, maxShots) {
   const width = Math.min(800, target.width);
   const height = Math.max(1, Math.round(target.height * width / target.width));
   const canvas = document.createElement("canvas");
@@ -320,12 +360,17 @@ function detectImpactComponents(target, image, geometry) {
     return total / ((right - left + 1) * (bottom - top + 1));
   }
 
-  function isImpactPixel(index) {
+  // Polarité des pixels candidats : un trou clair ne doit jamais être relié
+  // à une ligne sombre (sinon il est écarté avec l’anneau imprimé).
+  const DARK = 1;
+  const BRIGHT = 2;
+
+  function impactPixelPolarity(index) {
     const x = index % width;
     const y = Math.floor(index / width);
     const dx = (x - centerX) / radiusX;
     const dy = (y - centerY) / radiusY;
-    if (dx * dx + dy * dy > 1) return false;
+    if (dx * dx + dy * dy > 1) return 0;
     const offset = index * 4;
     const red = pixels[offset];
     const green = pixels[offset + 1];
@@ -341,21 +386,21 @@ function detectImpactComponents(target, image, geometry) {
       );
     const contrast = luminance - backgroundLuminance;
     if (insideBlackBull) {
-      return contrast >= Math.max(16, backgroundLuminance * 0.2);
+      return contrast >= Math.max(16, backgroundLuminance * 0.2) ? BRIGHT : 0;
     }
     const contrastThreshold = Math.max(24, backgroundLuminance * 0.16);
     const colorSpread = Math.max(red, green, blue) - Math.min(red, green, blue);
-    return contrast <= -contrastThreshold
-      || (
-        contrast >= contrastThreshold
-        && (backgroundLuminance < 175 || Math.min(red, green, blue) > 175)
-        && colorSpread <= Math.max(18, luminance * 0.1)
-      );
+    if (contrast <= -contrastThreshold) return DARK;
+    return contrast >= contrastThreshold
+      && (backgroundLuminance < 175 || Math.min(red, green, blue) > 175)
+      && colorSpread <= Math.max(18, luminance * 0.1)
+      ? BRIGHT
+      : 0;
   }
 
   const candidateMask = new Uint8Array(pixelCount);
   for (let index = 0; index < pixelCount; index += 1) {
-    if (isImpactPixel(index)) candidateMask[index] = 1;
+    candidateMask[index] = impactPixelPolarity(index);
   }
 
   const openedMask = new Uint8Array(pixelCount);
@@ -368,19 +413,21 @@ function detectImpactComponents(target, image, geometry) {
   for (let y = bullTop; y <= bullBottom; y += 1) {
     for (let x = bullLeft; x <= bullRight; x += 1) {
       if ((x - centerX) ** 2 + (y - centerY) ** 2 > bullMaskRadiusSquared) continue;
+      const polarity = candidateMask[y * width + x];
+      if (!polarity) continue;
       let allNeighborsDetected = true;
       for (let offsetY = -BULL_MORPHOLOGY_RADIUS; offsetY <= BULL_MORPHOLOGY_RADIUS && allNeighborsDetected; offsetY += 1) {
         for (let offsetX = -BULL_MORPHOLOGY_RADIUS; offsetX <= BULL_MORPHOLOGY_RADIUS; offsetX += 1) {
           const neighborX = x + offsetX;
           const neighborY = y + offsetY;
           if (neighborX < 0 || neighborX >= width || neighborY < 0 || neighborY >= height
-            || !candidateMask[neighborY * width + neighborX]) {
+            || candidateMask[neighborY * width + neighborX] !== polarity) {
             allNeighborsDetected = false;
             break;
           }
         }
       }
-      if (allNeighborsDetected) openedMask[y * width + x] = 1;
+      if (allNeighborsDetected) openedMask[y * width + x] = polarity;
     }
   }
 
@@ -388,26 +435,27 @@ function detectImpactComponents(target, image, geometry) {
     for (let x = bullLeft; x <= bullRight; x += 1) {
       const index = y * width + x;
       if ((x - centerX) ** 2 + (y - centerY) ** 2 > bullMaskRadiusSquared) continue;
-      let hasOpenedNeighbor = false;
-      for (let offsetY = -BULL_MORPHOLOGY_RADIUS; offsetY <= BULL_MORPHOLOGY_RADIUS && !hasOpenedNeighbor; offsetY += 1) {
+      let openedNeighborPolarity = 0;
+      for (let offsetY = -BULL_MORPHOLOGY_RADIUS; offsetY <= BULL_MORPHOLOGY_RADIUS && !openedNeighborPolarity; offsetY += 1) {
         for (let offsetX = -BULL_MORPHOLOGY_RADIUS; offsetX <= BULL_MORPHOLOGY_RADIUS; offsetX += 1) {
           const neighborX = x + offsetX;
           const neighborY = y + offsetY;
           if (neighborX >= 0 && neighborX < width && neighborY >= 0 && neighborY < height
             && openedMask[neighborY * width + neighborX]) {
-            hasOpenedNeighbor = true;
+            openedNeighborPolarity = openedMask[neighborY * width + neighborX];
             break;
           }
         }
       }
-      candidateMask[index] = hasOpenedNeighbor ? 1 : 0;
+      candidateMask[index] = openedNeighborPolarity;
     }
   }
 
   for (let start = 0; start < pixelCount; start += 1) {
     if (visited[start]) continue;
     visited[start] = 1;
-    if (!candidateMask[start]) continue;
+    const polarity = candidateMask[start];
+    if (!polarity) continue;
 
     let head = 0;
     let tail = 0;
@@ -449,9 +497,8 @@ function detectImpactComponents(target, image, geometry) {
         right >= 0 && y + 1 < height ? right + width : -1
       ];
       neighbours.forEach((neighbour) => {
-        if (neighbour < 0 || visited[neighbour]) return;
+        if (neighbour < 0 || visited[neighbour] || candidateMask[neighbour] !== polarity) return;
         visited[neighbour] = 1;
-        if (!candidateMask[neighbour]) return;
         queue[tail] = neighbour;
         tail += 1;
       });
@@ -497,10 +544,23 @@ function detectImpactComponents(target, image, geometry) {
     };
   }).filter(Boolean).sort((a, b) => b.confidence - a.confidence);
 
+  // Trop de repères estimés : on réduit d’abord le découpage des groupes fusionnés
+  // (estimation approximative) avant d’écarter un trou isolé bien identifié.
+  let estimatedTotal = candidates.reduce((total, candidate) => total + candidate.estimatedCount, 0);
+  while (estimatedTotal > maxShots) {
+    const mostSplit = candidates
+      .filter((candidate) => candidate.estimatedCount > 1)
+      .sort((a, b) => a.component.area / a.estimatedCount - b.component.area / b.estimatedCount)[0];
+    if (!mostSplit) break;
+    mostSplit.estimatedCount -= 1;
+    estimatedTotal -= 1;
+  }
+
+  let surplusCount = 0;
   candidates.forEach(({ component, estimatedCount }) => {
-    const detectedCount = Math.min(estimatedCount, MAX_AUTO_DETECTED_SHOTS - shots.length);
+    const detectedCount = Math.min(estimatedCount, maxShots - shots.length);
     if (detectedCount === 0) {
-      ignoredCount += 1;
+      surplusCount += 1;
       return;
     }
     if (detectedCount > 1) mergedCount += 1;
@@ -511,7 +571,8 @@ function detectImpactComponents(target, image, geometry) {
     shots,
     componentCount: components.length,
     mergedCount,
-    ignoredCount
+    ignoredCount,
+    surplusCount
   };
 }
 
@@ -592,7 +653,8 @@ async function analyzeTarget() {
     if (!geometry) {
       throw new Error("Disque noir introuvable. Essayez un scan plus contrasté ou calibrez manuellement.");
     }
-    const detections = detectImpactComponents(target, image, geometry);
+    const expected = expectedShotsFor(target);
+    const detections = detectImpactComponents(target, image, geometry, expected);
     target.center = geometry.center;
     target.outerRadiusPx = geometry.outerRadiusPx;
     target.shots = detections.shots;
@@ -604,17 +666,23 @@ async function analyzeTarget() {
     const ignoredWarning = detections.ignoredCount
       ? ` ${detections.ignoredCount} zones trop grandes ou peu plausibles ont été écartées ; ajoutez manuellement tout impact manquant.`
       : "";
+    const surplusWarning = detections.surplusCount
+      ? ` ${detections.surplusCount} autre(s) zone(s) moins nettes ont été écartées pour s’en tenir à ${expected} plombs ; si un repère est faux, supprimez-le et pointez le bon trou.`
+      : "";
     const mergedWarning = detections.mergedCount === 1
-      ? "1 zone étendue a été séparée approximativement en plusieurs impacts."
-      : `${detections.mergedCount} zones étendues ont été séparées approximativement en plusieurs impacts.`;
+      ? " 1 zone étendue a été séparée approximativement en plusieurs impacts."
+      : ` ${detections.mergedCount} zones étendues ont été séparées approximativement en plusieurs impacts.`;
+    const countLabel = shots === expected
+      ? `${shots}/${expected} plombs repérés.`
+      : `${shots}/${expected} plombs repérés : ajoutez manuellement ${expected - shots === 1 ? "le tir manquant" : `les ${expected - shots} tirs manquants`}.`;
     target.analysisNote = shots === 0
-      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. Ajoutez les tirs manuellement.${ignoredWarning}`
-      : detections.mergedCount > 0
-        ? `${shots} repères proposés à partir de ${zones} zones contrastées. ${mergedWarning} Vérifiez le nombre réel de tirs et corrigez les marqueurs avant d’enregistrer.${ignoredWarning}`
-        : `${shots} repères proposés à partir de ${zones} zones contrastées. Vérifiez les marqueurs avant d’enregistrer.${ignoredWarning}`;
-    showToast(shots
-      ? `${shots} impacts proposés ; vérifiez les repères.`
-      : "Aucun impact plausible détecté ; ajoutez-les manuellement.");
+      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. Ajoutez les ${expected} tirs manuellement.${ignoredWarning}`
+      : `${countLabel} (${zones} zones contrastées analysées.)${detections.mergedCount > 0 ? mergedWarning : ""}${surplusWarning}${ignoredWarning} Vérifiez les marqueurs avant d’enregistrer.`;
+    showToast(shots === 0
+      ? "Aucun impact plausible détecté ; ajoutez-les manuellement."
+      : shots === expected
+        ? `${shots}/${expected} impacts proposés ; vérifiez les repères.`
+        : `${shots}/${expected} impacts trouvés ; complétez les tirs manquants.`);
   } catch (error) {
     showToast(`Analyse impossible : ${error.message}`);
   } finally {
@@ -861,7 +929,8 @@ function renderSavedMatches() {
     elements.matchSummary.classList.remove("is-over-limit");
   } else {
     const totals = matchTotals(activeMatch);
-    const countLabel = `${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs`;
+    const perCarton = normalizeShotsPerCarton(activeMatch.shotsPerCarton);
+    const countLabel = `${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs${perCarton ? ` (${perCarton} par carton)` : ""}`;
     const totalLabel = `${totals.integerTotal} pts (${formatDecimal(totals.decimalTotal)})`;
     const nextCartonNumber = nextMatchCartonNumber(activeMatch);
     const cartonRangeLabel = hasMatchCartonRange(activeMatch)
@@ -965,6 +1034,7 @@ async function startNewMatch() {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     date: new Date().toISOString(),
     status: "active",
+    shotsPerCarton: cartonRange.shotsPerCarton,
     ...(cartonRange.manual ? {} : {
       cartonNumberStart: cartonRange.first,
       cartonNumberEnd: cartonRange.last,
@@ -974,16 +1044,20 @@ async function startNewMatch() {
   const updatedMatches = [nextMatch, ...matches];
   if (!persistSavedData(state.savedSeries, updatedMatches)) return;
   state.savedMatches = updatedMatches;
+  setDefaultShotsPerCarton(cartonRange.shotsPerCarton);
+  const target = activeTarget();
+  if (target && !isSeriesStillSaved(target.savedSeriesId)) target.expectedShots = cartonRange.shotsPerCarton;
   render();
   const rangeLabel = hasMatchCartonRange(nextMatch)
     ? ` · cartons ${nextMatch.cartonNumberStart} à ${nextMatch.cartonNumberEnd}`
     : "";
-  showToast(`Nouveau match de 60 plombs démarré${rangeLabel}.`);
+  showToast(`Nouveau match de 60 plombs (${cartonRange.shotsPerCarton} par carton) démarré${rangeLabel}.`);
 }
 
 function saveCurrentSeries() {
   const target = activeTarget();
   if (!hasScoredShots(target) || isSeriesStillSaved(target.savedSeriesId)) return;
+  if (!confirmShotCount(target)) return;
 
   const series = createSavedSeries(target, null);
   const updatedSeries = [series, ...state.savedSeries];
@@ -1008,6 +1082,7 @@ function addSeriesToActiveMatch() {
     showToast(`La plage de cartons N° ${match.cartonNumberStart} à ${match.cartonNumberEnd} est épuisée.`);
     return;
   }
+  if (!confirmShotCount(target)) return;
   const series = createSavedSeries(target, match.id, cartonNumber);
   const updatedSeries = [series, ...state.savedSeries];
   const updatedMatches = cartonNumber === undefined
@@ -1409,7 +1484,8 @@ function renderShotList(target) {
     empty.className = "shot-list-empty";
     empty.textContent = "Les scores apparaîtront ici.";
     elements.shotList.appendChild(empty);
-    elements.seriesCount.textContent = "0 tirs";
+    elements.seriesCount.textContent = target ? `0/${expectedShotsFor(target)} tirs` : "0 tirs";
+    elements.seriesCount.classList.remove("is-mismatch");
     elements.integerTotal.textContent = "—";
     elements.decimalTotal.textContent = "—";
     elements.shotListHint.textContent = "—";
@@ -1421,11 +1497,18 @@ function renderShotList(target) {
   const unit = target.analysisNote
     ? (scores.length === 1 ? "repère" : "repères")
     : (scores.length === 1 ? "tir" : "tirs");
-  elements.seriesCount.textContent = `${scores.length} ${unit}`;
+  const expected = expectedShotsFor(target);
+  const countMismatch = scores.length !== expected;
+  elements.seriesCount.textContent = `${scores.length}/${expected} ${unit}`;
+  elements.seriesCount.classList.toggle("is-mismatch", scores.length > expected);
   elements.integerTotal.textContent = String(integerTotal);
   elements.decimalTotal.textContent = formatDecimal(Math.round(decimalTotal * 10) / 10);
   const uncertainCount = scores.filter((score) => score.uncertaintyReasons.length > 0).length;
-  elements.shotListHint.textContent = `${scores.length} ${unit}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}`;
+  const countWarning = scores.length > expected
+    ? ` · ${scores.length - expected} de trop`
+    : countMismatch ? ` · ${expected - scores.length} manquant(s)` : "";
+  elements.shotListHint.textContent = `${scores.length} ${unit}${countWarning}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}`;
+  elements.shotListHint.classList.toggle("shot-list-hint-mismatch", scores.length > expected);
 
   scores.forEach((score, index) => {
     const row = document.createElement("li");
@@ -1559,6 +1642,8 @@ function render() {
   const hasTarget = Boolean(target);
   elements.cartonNumber.value = target && target.cartonNumber ? target.cartonNumber : "";
   elements.cartonNumber.disabled = !target || state.cropMode || state.analysisBusy;
+  elements.shotsPerCarton.value = String(expectedShotsFor(target));
+  elements.shotsPerCarton.disabled = state.cropMode || state.analysisBusy;
   elements.analysisNote.hidden = !target || !target.analysisNote;
   elements.analysisNote.textContent = target && target.analysisNote ? target.analysisNote : "";
   elements.emptyState.hidden = hasTarget;
@@ -1784,12 +1869,14 @@ async function applyCrop() {
   if (!blob) throw new Error("Le navigateur n’a pas pu créer l’image recadrée.");
   const name = target.name.replace(/\.[^.]+$/, "");
   const cartonNumber = target.cartonNumber || "";
+  const expectedShots = expectedShotsFor(target);
   const file = new File([blob], `${name}-recadre.jpg`, { type: "image/jpeg" });
   cancelCropMode();
   await addFiles([file]);
   const croppedTarget = activeTarget();
   if (croppedTarget) {
     croppedTarget.cartonNumber = cartonNumber;
+    croppedTarget.expectedShots = expectedShots;
     render();
   }
 }
@@ -1922,7 +2009,8 @@ async function addFiles(files) {
       outerRadiusPx: null,
       shots: [],
       analysisNote: null,
-      zoom: MIN_IMAGE_ZOOM
+      zoom: MIN_IMAGE_ZOOM,
+      expectedShots: state.defaultShotsPerCarton
     });
     image.onerror = () => {
       URL.revokeObjectURL(url);
@@ -1945,20 +2033,46 @@ async function addFiles(files) {
 }
 
 function requestMatchCartonRange() {
-  elements.numberRangeCopy.textContent = "Indiquez les numéros du premier et du dernier carton du match. Chaque numéro sera attribué au prochain carton ajouté au match. La numérotation peut varier selon le club.";
+  elements.numberRangeCopy.textContent = "Indiquez les numéros du premier et du dernier carton du match. Le dernier numéro est proposé automatiquement d’après le nombre de plombs par carton. La numérotation peut varier selon le club.";
   elements.numberRangeFirst.value = "";
   elements.numberRangeLast.value = "";
   elements.numberRangeError.textContent = "";
+  // En match, 2 plombs par carton est le cas le plus courant ; 10 est réservé à l’entraînement.
+  elements.matchShotsPerCarton.value = String(
+    state.defaultShotsPerCarton === 10 ? 2 : state.defaultShotsPerCarton
+  );
+  let lastEditedByHand = false;
+
+  const selectedShotsPerCarton = () =>
+    normalizeShotsPerCarton(elements.matchShotsPerCarton.value) || 2;
+  const suggestLastNumber = () => {
+    if (lastEditedByHand) return;
+    const firstText = elements.numberRangeFirst.value.trim();
+    if (!/^\d+$/.test(firstText)) {
+      elements.numberRangeLast.value = "";
+      return;
+    }
+    const cartonCount = Math.ceil(MATCH_SHOT_LIMIT / selectedShotsPerCarton());
+    elements.numberRangeLast.value = String(Number(firstText) + cartonCount - 1)
+      .padStart(firstText.length, "0");
+  };
+  const handleLastInput = () => {
+    lastEditedByHand = elements.numberRangeLast.value.trim() !== "";
+    if (!lastEditedByHand) suggestLastNumber();
+  };
 
   return new Promise((resolve) => {
     let selectedRange = null;
     const handleClose = () => {
       elements.numberRangeForm.removeEventListener("submit", handleSubmit);
       elements.skipNumberRange.removeEventListener("click", handleSkip);
+      elements.numberRangeFirst.removeEventListener("input", suggestLastNumber);
+      elements.matchShotsPerCarton.removeEventListener("change", suggestLastNumber);
+      elements.numberRangeLast.removeEventListener("input", handleLastInput);
       if (elements.numberRangeDialog.returnValue === "assign") {
         resolve(selectedRange);
       } else if (elements.numberRangeDialog.returnValue === "manual") {
-        resolve({ manual: true });
+        resolve({ manual: true, shotsPerCarton: selectedShotsPerCarton() });
       } else {
         resolve(null);
       }
@@ -1978,7 +2092,7 @@ function requestMatchCartonRange() {
         elements.numberRangeError.textContent = "Le numéro du dernier carton doit être supérieur ou égal au premier.";
         return;
       }
-      selectedRange = { first: firstText, last: lastText };
+      selectedRange = { first: firstText, last: lastText, shotsPerCarton: selectedShotsPerCarton() };
       elements.numberRangeDialog.close("assign");
     };
     const handleSkip = () => elements.numberRangeDialog.close("manual");
@@ -1986,6 +2100,9 @@ function requestMatchCartonRange() {
     elements.numberRangeDialog.returnValue = "";
     elements.numberRangeForm.addEventListener("submit", handleSubmit);
     elements.skipNumberRange.addEventListener("click", handleSkip);
+    elements.numberRangeFirst.addEventListener("input", suggestLastNumber);
+    elements.matchShotsPerCarton.addEventListener("change", suggestLastNumber);
+    elements.numberRangeLast.addEventListener("input", handleLastInput);
     elements.numberRangeDialog.addEventListener("close", handleClose, { once: true });
     elements.numberRangeDialog.showModal();
   });
@@ -2017,6 +2134,15 @@ elements.targetSelect.addEventListener("change", () => {
   state.cursorPoint = null;
   const target = activeTarget();
   state.mode = target && !target.center ? "center" : target && !target.outerRadiusPx ? "radius" : "shots";
+  render();
+});
+
+elements.shotsPerCarton.addEventListener("change", () => {
+  const value = normalizeShotsPerCarton(elements.shotsPerCarton.value);
+  if (!value) return;
+  setDefaultShotsPerCarton(value);
+  const target = activeTarget();
+  if (target) target.expectedShots = value;
   render();
 });
 

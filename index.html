@@ -134,10 +134,22 @@
               <strong id="decimal-total">—</strong>
             </div>
           </div>
-          <label class="carton-number-field" for="carton-number">
-            <span>Numéro imprimé sur le carton (facultatif)</span>
-            <input id="carton-number" type="text" inputmode="numeric" autocomplete="off" maxlength="20" placeholder="Ex. 01" disabled>
-          </label>
+          <div class="carton-fields">
+            <label class="carton-number-field" for="carton-number">
+              <span>Numéro imprimé sur le carton (facultatif)</span>
+              <input id="carton-number" type="text" inputmode="numeric" autocomplete="off" maxlength="20" placeholder="Ex. 01" disabled>
+            </label>
+            <label class="carton-number-field" for="shots-per-carton">
+              <span>Plombs par carton</span>
+              <span class="select-wrap">
+                <select id="shots-per-carton">
+                  <option value="2">2</option>
+                  <option value="5">5</option>
+                  <option value="10">10</option>
+                </select>
+              </span>
+            </label>
+          </div>
           <button class="button button-dark save-series-button" id="save-series" type="button" disabled>Enregistrer la série</button>
           <p class="save-hint">Le numéro saisi et le score sont conservés ici, sans la photo.</p>
           <section class="match-panel" aria-label="Match de 60 plombs">
@@ -245,6 +257,15 @@
         </div>
         <p class="number-range-copy" id="number-range-copy"></p>
         <div class="number-range-fields">
+          <label class="number-range-wide" for="match-shots-per-carton">Plombs par carton
+            <span class="select-wrap">
+              <select id="match-shots-per-carton">
+                <option value="2">2 plombs (30 cartons)</option>
+                <option value="5">5 plombs (12 cartons)</option>
+                <option value="10">10 plombs (6 cartons)</option>
+              </select>
+            </span>
+          </label>
           <label for="number-range-first">N° du premier carton
             <input id="number-range-first" type="text" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Ex. 008">
           </label>
