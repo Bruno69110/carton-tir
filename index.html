@@ -4,13 +4,13 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f6f2">
-    <meta name="description" content="Prototype local de pointage pour les cartons de pistolet 10 m.">
+    <meta name="description" content="Prototype local de pointage pour les cartons de pistolet et carabine 10 m.">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon-192.png">
-    <title>Carton — Pistolet 10 m</title>
+    <title>Carton — Tir 10 m</title>
     <link rel="stylesheet" href="styles.css">
-    <script src="app.js?v=8" defer></script>
+    <script src="app.js?v=9" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -30,8 +30,14 @@
         </div>
         <div class="discipline-card">
           <span class="discipline-icon" aria-hidden="true">◎</span>
-          <span><strong>Pistolet 10 m</strong><small>ISSF · points entiers et décimaux</small></span>
-          <span class="discipline-tag">BÊTA</span>
+          <label class="discipline-choice" for="discipline-select">
+            <select id="discipline-select" aria-label="Discipline des prochains cartons">
+              <option value="pistolet-10m">Pistolet 10 m</option>
+              <option value="carabine-10m">Carabine 10 m</option>
+            </select>
+            <small id="discipline-help">Appliqué aux prochains cartons importés</small>
+          </label>
+          <span class="discipline-tag" id="discipline-tag">BÊTA</span>
         </div>
       </section>
 
@@ -82,6 +88,7 @@
             <span id="image-name">Aucune image sélectionnée</span>
             <span id="image-dimensions"></span>
           </div>
+          <p class="discipline-warning" id="discipline-warning" role="status" hidden></p>
           <p class="watch-status" id="watch-status" role="status" aria-live="polite" hidden></p>
           <p class="group-center-help" id="group-center-help" hidden>En cyan : le cercle du groupement, son centre moyen (CV) et son décalage par rapport au centre réel (croix verte).</p>
 
@@ -209,7 +216,7 @@
           <h2>À vous de vérifier la visée.</h2>
         </div>
         <div class="how-step"><span>01</span><p><strong>Importez</strong> un carton à la fois, depuis un scan ou une photo.</p></div>
-        <div class="how-step"><span>02</span><p><strong>Calibrez</strong> avec « Analyser » ou cliquez le bord du cercle 1, ou celui du cercle 7 noir que l’application convertira.</p></div>
+        <div class="how-step"><span>02</span><p><strong>Calibrez</strong> avec « Analyser » ou cliquez le bord extérieur du cercle 1. Au pistolet, le bord noir du 7 peut aussi servir de repère.</p></div>
         <div class="how-step"><span>03</span><p><strong>Vérifiez</strong> les impacts repérés et complétez ou corrigez-les avec le repère de 4,5 mm.</p></div>
       </section>
 
@@ -221,7 +228,7 @@
 
     <footer class="footer">
       <span>carton<span class="brand-period">.</span> <span class="footer-muted">Prototype de pointage</span></span>
-      <span>ISSF 10 m · Pistolet</span>
+      <span>ISSF 10 m · Pistolet / Carabine</span>
     </footer>
 
     <input id="image-picker" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>

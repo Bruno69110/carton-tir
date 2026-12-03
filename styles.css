@@ -101,10 +101,12 @@ h1 span { color: var(--green); }
   background: rgba(255,255,255,.62);
 }
 .discipline-icon { color: var(--green); font-size: 27px; line-height: 1; }
-.discipline-card strong, .discipline-card small { display: block; }
-.discipline-card strong { font-size: 13px; font-weight: 700; }
-.discipline-card small { margin-top: 4px; color: var(--muted); font-size: 10px; }
+.discipline-choice { flex: 1; min-width: 0; }
+.discipline-choice select { display: block; width: 100%; min-width: 0; box-sizing: border-box; padding: 0 16px 0 0; border: 0; background: transparent; color: var(--ink); font: 700 13px "Manrope", "Segoe UI", sans-serif; cursor: pointer; }
+.discipline-choice small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.4; }
 .discipline-tag { margin-left: auto; padding: 5px 7px; border-radius: 5px; background: var(--green-pale); color: var(--green); font-size: 8px; font-weight: 700; letter-spacing: .8px; }
+.discipline-tag-warning { background: #fff3d8; color: #76520f; }
+.discipline-warning { margin: 10px 0 0; padding: 9px 11px; border-radius: 7px; background: #fff3d8; color: #76520f; font-size: 11px; line-height: 1.5; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 304px; align-items: start; gap: 18px; }
 .target-panel, .score-panel {
@@ -378,6 +380,9 @@ select {
 
 @media (max-width: 370px) {
   .local-badge { font-size: 10px; }
+  .discipline-card { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 8px; }
+  .discipline-icon { grid-row: span 2; align-self: start; }
+  .discipline-tag { grid-column: 2; justify-self: start; margin: 0; }
   .panel-heading { flex-wrap: wrap; align-items: center; }
   .select-wrap { margin-left: auto; }
   .select-wrap select { max-width: 140px; }

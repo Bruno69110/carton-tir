@@ -18,7 +18,7 @@ const DISCIPLINES = {
   // Dimensions déclarées, détection non encore validée sur de vrais cartons.
   "carabine-10m": {
     label: "Carabine 10 m",
-    enabled: false,
+    enabled: true,
     shotsPerCartonOptions: [1, 2, 5],
     defaultShotsPerCarton: 1,
     tenRingRadiusMm: 0.25,
@@ -79,6 +79,7 @@ const state = {
   savedMatches: [],
   savedSeriesLoadError: null,
   watch: null,
+  selectedDiscipline: DEFAULT_DISCIPLINE,
   defaultShotsPerCarton: {
     "pistolet-10m": loadDefaultShotsPerCarton("pistolet-10m"),
     "carabine-10m": loadDefaultShotsPerCarton("carabine-10m")
@@ -142,6 +143,10 @@ function confirmShotCount(target) {
 }
 
 const elements = {
+  disciplineSelect: document.getElementById("discipline-select"),
+  disciplineHelp: document.getElementById("discipline-help"),
+  disciplineTag: document.getElementById("discipline-tag"),
+  disciplineWarning: document.getElementById("discipline-warning"),
   imagePicker: document.getElementById("image-picker"),
   cameraPicker: document.getElementById("camera-picker"),
   numberRangeDialog: document.getElementById("number-range-dialog"),
@@ -225,6 +230,19 @@ function populateShotsPerCartonSelect(select, disciplineId, selectedValue, match
     normalizeShotsPerCarton(selectedValue, disciplineId)
       || defaultShotsPerCartonFor(disciplineId)
   );
+}
+
+function renderDisciplineChoice() {
+  const discipline = DISCIPLINES[state.selectedDiscipline];
+  elements.disciplineSelect.value = state.selectedDiscipline;
+  elements.disciplineHelp.textContent = state.selectedDiscipline === "carabine-10m"
+    ? "Expérimental · scores non validés"
+    : "Appliqué aux prochains cartons importés";
+  elements.disciplineTag.textContent = state.selectedDiscipline === "carabine-10m"
+    ? "NON VALIDÉ"
+    : "BÊTA";
+  elements.disciplineTag.classList.toggle("discipline-tag-warning", state.selectedDiscipline === "carabine-10m");
+  elements.disciplineTag.title = `${discipline.label} · ${elements.disciplineHelp.textContent}`;
 }
 
 function activeTarget() {
@@ -1179,6 +1197,10 @@ function addSeriesToActiveMatch() {
   const target = activeTarget();
   const match = activeSavedMatch();
   if (!hasScoredShots(target) || !match) return;
+  if ((target.discipline || DEFAULT_DISCIPLINE) !== (match.discipline || DEFAULT_DISCIPLINE)) {
+    showToast("Ce carton et le match n’utilisent pas la même discipline.");
+    return;
+  }
   if (isSeriesStillSaved(target.matchSeriesId)) {
     showToast("Ce carton a déjà été ajouté au match.");
     return;
@@ -1731,6 +1753,12 @@ function resizeStage(target) {
 
 function render() {
   const target = activeTarget();
+  renderDisciplineChoice();
+  const isExperimentalTarget = target && target.discipline === "carabine-10m";
+  elements.disciplineWarning.hidden = !isExperimentalTarget;
+  elements.disciplineWarning.textContent = isExperimentalTarget
+    ? "Carabine 10 m : calcul expérimental non validé. Vérifiez manuellement chaque impact et chaque score."
+    : "";
   elements.targetSelect.replaceChildren();
   state.targets.forEach((item, index) => {
     const option = document.createElement("option");
@@ -1750,7 +1778,7 @@ function render() {
   const hasTarget = Boolean(target);
   elements.cartonNumber.value = target && target.cartonNumber ? target.cartonNumber : "";
   elements.cartonNumber.disabled = !target || state.cropMode || state.analysisBusy;
-  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  const disciplineId = target && target.discipline || state.selectedDiscipline;
   populateShotsPerCartonSelect(elements.shotsPerCarton, disciplineId, expectedShotsFor(target));
   elements.shotsPerCarton.disabled = state.cropMode || state.analysisBusy;
   elements.analysisNote.hidden = !target || !target.analysisNote;
@@ -2176,6 +2204,7 @@ async function renderPdfPage(page) {
 }
 
 async function importPdfFile(pdfFile) {
+  const disciplineId = state.selectedDiscipline;
   const pdfjs = await loadPdfJs();
   const pdf = await pdfjs.getDocument({ data: await pdfFile.arrayBuffer() }).promise;
   const baseName = (pdfFile.name || "Scan").replace(/\.pdf$/i, "");
@@ -2188,7 +2217,7 @@ async function importPdfFile(pdfFile) {
       const canvas = await renderPdfPage(page);
       page.cleanup();
       // Verso, page blanche… : sans disque noir, ce n’est pas une cible.
-      if (!detectTargetGeometry({ width: canvas.width, height: canvas.height }, canvas)) {
+      if (!detectTargetGeometry({ width: canvas.width, height: canvas.height, discipline: disciplineId }, canvas)) {
         skippedPages += 1;
         continue;
       }
@@ -2196,7 +2225,7 @@ async function importPdfFile(pdfFile) {
       if (!blob) throw new Error(`la page ${pageNumber} n’a pas pu être convertie.`);
       const pageLabel = String(pageNumber).padStart(String(pdf.numPages).length, "0");
       const file = new File([blob], `${baseName} - p${pageLabel}.jpg`, { type: "image/jpeg" });
-      const [target] = await addImageFiles([file], { activate: false });
+      const [target] = await addImageFiles([file], { activate: false, disciplineId });
       if (!target) continue;
       target.fromPdf = true;
       try {
@@ -2219,7 +2248,7 @@ async function importPdfFile(pdfFile) {
   return targets;
 }
 
-async function addImageFiles(imageFiles, { activate = true } = {}) {
+async function addImageFiles(imageFiles, { activate = true, disciplineId = state.selectedDiscipline } = {}) {
   const loaded = await Promise.all(imageFiles.map((file) => new Promise((resolve) => {
     const id = state.nextId++;
     const name = file.name || `Photo ${id}`;
@@ -2237,8 +2266,8 @@ async function addImageFiles(imageFiles, { activate = true } = {}) {
       shots: [],
       analysisNote: null,
       zoom: MIN_IMAGE_ZOOM,
-      expectedShots: defaultShotsPerCartonFor(DEFAULT_DISCIPLINE),
-      discipline: DEFAULT_DISCIPLINE
+      expectedShots: defaultShotsPerCartonFor(disciplineId),
+      discipline: disciplineId
     });
     image.onerror = () => {
       URL.revokeObjectURL(url);
@@ -2411,7 +2440,7 @@ function requestMatchCartonRange() {
   elements.numberRangeLast.value = "";
   elements.numberRangeError.textContent = "";
   const target = activeTarget();
-  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  const disciplineId = target && target.discipline || state.selectedDiscipline;
   // En pistolet, conserver le choix de match à 2 ; 10 reste le réglage d’entraînement.
   const defaultForMatch = defaultShotsPerCartonFor(disciplineId) === 10
     ? 2
@@ -2514,6 +2543,18 @@ elements.capturePhoto.addEventListener("click", async () => {
   }
 });
 
+elements.disciplineSelect.addEventListener("change", () => {
+  const disciplineId = elements.disciplineSelect.value;
+  const discipline = DISCIPLINES[disciplineId];
+  if (!discipline || !discipline.enabled) {
+    render();
+    return;
+  }
+  state.selectedDiscipline = disciplineId;
+  render();
+  showToast(`${discipline.label} sélectionnée pour les prochains cartons. Les cartons déjà importés gardent leur discipline.`);
+});
+
 elements.targetSelect.addEventListener("change", () => {
   state.activeId = Number(elements.targetSelect.value);
   state.cursorPoint = null;
@@ -2524,7 +2565,7 @@ elements.targetSelect.addEventListener("change", () => {
 
 elements.shotsPerCarton.addEventListener("change", () => {
   const target = activeTarget();
-  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  const disciplineId = target && target.discipline || state.selectedDiscipline;
   const value = normalizeShotsPerCarton(elements.shotsPerCarton.value, disciplineId);
   if (!value) return;
   setDefaultShotsPerCarton(value, disciplineId);
