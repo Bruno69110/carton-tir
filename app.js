@@ -1,11 +1,49 @@
 "use strict";
 
-const OUTER_RING_RADIUS_MM = 77.75;
-const TEN_RING_RADIUS_MM = 5.75;
-const RING_WIDTH_MM = 8;
-const PELLET_RADIUS_MM = 2.25;
-const BLACK_AREA_RADIUS_MM = TEN_RING_RADIUS_MM + 3 * RING_WIDTH_MM;
-const UNCERTAINTY_BAND_MM = 0.75;
+// Dimensions ISSF des cibles (rayons en mm). La valeur décimale suit la règle ISSF :
+// 10 + (rayon du 10 + rayon du plomb − distance centre/centre) / largeur d’anneau, plafonnée à 10,9.
+const DISCIPLINES = {
+  "pistolet-10m": {
+    label: "Pistolet 10 m",
+    enabled: true,
+    tenRingRadiusMm: 5.75,
+    ringWidthMm: 8,
+    outerRingRadiusMm: 77.75,
+    blackOuterRing: 7,
+    pelletRadiusMm: 2.25,
+    uncertaintyBandMm: 0.75
+  },
+  // Dimensions déclarées, détection non encore validée sur de vrais cartons.
+  "carabine-10m": {
+    label: "Carabine 10 m",
+    enabled: false,
+    tenRingRadiusMm: 0.25,
+    ringWidthMm: 2.5,
+    outerRingRadiusMm: 22.75,
+    blackOuterRing: 4,
+    pelletRadiusMm: 2.25,
+    uncertaintyBandMm: 0.2
+  }
+};
+const DEFAULT_DISCIPLINE = "pistolet-10m";
+
+function disciplineOf(target) {
+  return DISCIPLINES[target && target.discipline] || DISCIPLINES[DEFAULT_DISCIPLINE];
+}
+
+// Rayon extérieur de l’anneau « ring » (10 = le dix, 1 = le plus grand).
+function ringRadiusMm(discipline, ring) {
+  return discipline.tenRingRadiusMm + (10 - ring) * discipline.ringWidthMm;
+}
+
+function blackAreaRadiusMm(discipline) {
+  return ringRadiusMm(discipline, discipline.blackOuterRing);
+}
+
+function pelletRadiusPx(target) {
+  const discipline = disciplineOf(target);
+  return target.outerRadiusPx * discipline.pelletRadiusMm / discipline.outerRingRadiusMm;
+}
 const SHOTS_PER_CARTON_OPTIONS = [2, 5, 10];
 const DEFAULT_SHOTS_PER_CARTON = 10;
 const SHOTS_PER_CARTON_KEY = "carton.shots-per-carton.v1";
@@ -161,19 +199,21 @@ function formatDecimal(value) {
 function scoreShot(target, point) {
   if (!target.center || !target.outerRadiusPx) return null;
 
+  const discipline = disciplineOf(target);
+  const tenRadius = discipline.tenRingRadiusMm;
+  const ringWidth = discipline.ringWidthMm;
   const distancePx = Math.hypot(point.x - target.center.x, point.y - target.center.y);
-  const centerDistanceMm = (distancePx / target.outerRadiusPx) * OUTER_RING_RADIUS_MM;
-  const distanceMm = Math.max(0, centerDistanceMm - PELLET_RADIUS_MM);
+  const centerDistanceMm = (distancePx / target.outerRadiusPx) * discipline.outerRingRadiusMm;
+  const distanceMm = Math.max(0, centerDistanceMm - discipline.pelletRadiusMm);
   const uncertaintyReasons = [];
   if (point.uncertaintyReason) uncertaintyReasons.push(point.uncertaintyReason);
 
   let nearestRingDistanceMm = Infinity;
-  for (let ring = 0; ring <= 9; ring += 1) {
-    const boundary = TEN_RING_RADIUS_MM + ring * RING_WIDTH_MM;
-    nearestRingDistanceMm = Math.min(nearestRingDistanceMm, Math.abs(distanceMm - boundary));
+  for (let ring = 1; ring <= 10; ring += 1) {
+    nearestRingDistanceMm = Math.min(nearestRingDistanceMm, Math.abs(distanceMm - ringRadiusMm(discipline, ring)));
   }
-  if (nearestRingDistanceMm <= UNCERTAINTY_BAND_MM) {
-    const threshold = UNCERTAINTY_BAND_MM.toLocaleString("fr-FR", {
+  if (nearestRingDistanceMm <= discipline.uncertaintyBandMm) {
+    const threshold = discipline.uncertaintyBandMm.toLocaleString("fr-FR", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     });
@@ -181,16 +221,18 @@ function scoreShot(target, point) {
   }
   const withUncertainty = (integer, decimal) => ({ integer, decimal, uncertaintyReasons });
 
-  if (distanceMm > OUTER_RING_RADIUS_MM + 1e-9) {
+  if (distanceMm > discipline.outerRingRadiusMm + 1e-9) {
     return withUncertainty(0, 0);
   }
 
-  const integer = distanceMm <= TEN_RING_RADIUS_MM
+  const integer = distanceMm <= tenRadius
     ? 10
-    : Math.max(1, 10 - Math.ceil((distanceMm - TEN_RING_RADIUS_MM) / RING_WIDTH_MM - 1e-9));
-  // Règle ISSF pistolet 10 m : 11 − (distance centre du plomb / centre cible) / 8 mm,
-  // tronquée au dixième et plafonnée à 10,9.
-  const issfDecimal = Math.floor((11 - centerDistanceMm / RING_WIDTH_MM) * 10 + 1e-9) / 10;
+    : Math.max(1, 10 - Math.ceil((distanceMm - tenRadius) / ringWidth - 1e-9));
+  // Règle ISSF, tronquée au dixième et plafonnée à 10,9
+  // (pistolet 10 m : 11 − distance centre/centre / 8 mm).
+  const issfDecimal = Math.floor(
+    (10 + (tenRadius + discipline.pelletRadiusMm - centerDistanceMm) / ringWidth) * 10 + 1e-9
+  ) / 10;
   const decimal = Math.min(integer + 0.9, Math.max(integer, issfDecimal));
   return withUncertainty(integer, Math.round(decimal * 10) / 10);
 }
@@ -285,7 +327,8 @@ function detectTargetGeometry(target, image) {
   const centerY = ((best.minY + best.maxY + 1) / 2) * scaleY;
   const blackRadiusPx = ((best.maxX - best.minX + 1) * scaleX
     + (best.maxY - best.minY + 1) * scaleY) / 4;
-  const outerRadiusPx = blackRadiusPx * (OUTER_RING_RADIUS_MM / BLACK_AREA_RADIUS_MM);
+  const discipline = disciplineOf(target);
+  const outerRadiusPx = blackRadiusPx * (discipline.outerRingRadiusMm / blackAreaRadiusMm(discipline));
   const halfSide = outerRadiusPx * 1.08;
   const left = Math.max(0, centerX - halfSide);
   const top = Math.max(0, centerY - halfSide);
@@ -324,11 +367,12 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const radiusX = geometry.outerRadiusPx * scaleX * 1.04;
   const radiusY = geometry.outerRadiusPx * scaleY * 1.04;
   const blackRadius = geometry.blackRadiusPx * scaleX;
-  const pixelsPerMm = (geometry.outerRadiusPx / OUTER_RING_RADIUS_MM) * scaleX;
-  const expectedHoleRadius = PELLET_RADIUS_MM * pixelsPerMm;
+  const discipline = disciplineOf(target);
+  const pixelsPerMm = (geometry.outerRadiusPx / discipline.outerRingRadiusMm) * scaleX;
+  const expectedHoleRadius = discipline.pelletRadiusMm * pixelsPerMm;
   const expectedHoleArea = Math.PI * expectedHoleRadius ** 2;
-  const scoringRingRadii = Array.from({ length: 10 }, (_, ring) =>
-    (TEN_RING_RADIUS_MM + ring * RING_WIDTH_MM) * pixelsPerMm);
+  const scoringRingRadii = Array.from({ length: 10 }, (_, index) =>
+    ringRadiusMm(discipline, index + 1) * pixelsPerMm);
   const minimumArea = Math.max(14, expectedHoleArea * 0.18);
   const pixelCount = width * height;
   const visited = new Uint8Array(pixelCount);
@@ -726,7 +770,7 @@ function impactGroup(target) {
     x: sum.x + point.x / target.shots.length,
     y: sum.y + point.y / target.shots.length
   }), { x: 0, y: 0 });
-  const pelletRadius = target.outerRadiusPx * PELLET_RADIUS_MM / OUTER_RING_RADIUS_MM;
+  const pelletRadius = pelletRadiusPx(target);
   const radius = target.shots.reduce((maximum, point) => Math.max(
     maximum,
     Math.hypot(point.x - center.x, point.y - center.y) + pelletRadius
@@ -1012,6 +1056,7 @@ function createSavedSeries(target, matchId, cartonNumberOverride) {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     date: new Date().toISOString(),
     targetName: target.name,
+    discipline: target.discipline || DEFAULT_DISCIPLINE,
     ...(cartonNumber ? { cartonNumber } : {}),
     integerTotal: shots.reduce((total, shot) => total + shot.integer, 0),
     decimalTotal: Math.round(shots.reduce((total, shot) => total + shot.decimal, 0) * 10) / 10,
@@ -1350,7 +1395,7 @@ function renderCursor(target) {
   });
 
   if (isShotMode) {
-    const pelletRadius = target.outerRadiusPx * PELLET_RADIUS_MM / OUTER_RING_RADIUS_MM;
+    const pelletRadius = pelletRadiusPx(target);
     cursor.appendChild(svgElement("circle", {
       cx: state.cursorPoint.x,
       cy: state.cursorPoint.y,
@@ -1424,7 +1469,7 @@ function renderOverlay(target) {
     overlay.appendChild(svgElement("circle", {
       cx: point.x,
       cy: point.y,
-      r: target.outerRadiusPx * PELLET_RADIUS_MM / OUTER_RING_RADIUS_MM,
+      r: pelletRadiusPx(target),
       class: isUncertain
         ? "overlay-shot-circle overlay-shot-uncertain"
         : "overlay-shot-circle"
@@ -1891,6 +1936,7 @@ async function applyCrop() {
   if (croppedTarget) {
     croppedTarget.cartonNumber = cartonNumber;
     croppedTarget.expectedShots = expectedShots;
+    croppedTarget.discipline = target.discipline;
     render();
   }
 }
@@ -2021,7 +2067,8 @@ async function addFiles(files, { activate = true } = {}) {
       shots: [],
       analysisNote: null,
       zoom: MIN_IMAGE_ZOOM,
-      expectedShots: state.defaultShotsPerCarton
+      expectedShots: state.defaultShotsPerCarton,
+      discipline: DEFAULT_DISCIPLINE
     });
     image.onerror = () => {
       URL.revokeObjectURL(url);
