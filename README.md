@@ -7,6 +7,10 @@ Les images et les impacts courants restent en mémoire le temps de la session ; 
 
 Ouvrir `index.html` dans un navigateur récent. Aucune installation ni dépendance n’est nécessaire. Le bouton « Prendre une photo » ouvre l’aperçu caméra du navigateur sur PC et téléphone. Le navigateur doit autoriser l’accès caméra ; si l’accès est bloqué, utiliser HTTPS ou localhost, ou choisir un fichier à importer.
 
+## Scanner une série de cartons (PC)
+
+Sur ordinateur avec Chrome ou Edge, le bouton « Surveiller un dossier » relie l’application au dossier où le logiciel du scanner enregistre ses images (JPEG couleur, 200 dpi conseillés). Toutes les 2 secondes, chaque nouvelle image est importée comme un carton et analysée automatiquement. Le carton en cours de vérification n’est jamais remplacé : les nouveaux scans attendent dans la liste. « Enregistrer la série » ou « Ajouter cette série au match » marque le carton d’un ✓ et affiche le suivant à vérifier ; en match, il reçoit le numéro suivant de la plage. Au démarrage, si le dossier contient déjà des images, l’application propose de les importer aussi. Le dossier est seulement lu : rien n’y est modifié ni supprimé.
+
 ## Installer sur Android
 
 L’application est une PWA : pour l’installer, publier tous les fichiers du dossier sur un hébergement statique HTTPS, puis ouvrir son adresse dans Chrome sur Android et choisir « Installer l’application » ou « Ajouter à l’écran d’accueil ». Ouvrir directement `index.html` sur le PC (`file://`) ne donne pas une adresse accessible au téléphone.

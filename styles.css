@@ -199,6 +199,8 @@ select {
 .image-caption span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .image-caption span:last-child { white-space: nowrap; }
 .group-center-help { margin: 0 0 9px; color: #64736a; font-size: 10px; line-height: 1.5; }
+.watch-status { margin: 0 0 9px; padding: 8px 10px; border: 1px solid #cfe0b8; border-radius: 7px; background: #f3f8ea; color: #48613a; font-size: 10px; line-height: 1.5; }
+.button-watch.is-active { border-color: #82a64b; background: #eef5e4; color: #3f5a2a; }
 
 .calibration-banner { min-height: 57px; display: flex; align-items: center; gap: 11px; padding: 10px 13px; border-radius: 9px; background: #f2f6ef; }
 .step-number { flex: 0 0 25px; width: 25px; height: 25px; display: grid; place-items: center; border-radius: 50%; background: #deeadb; color: var(--green); font-size: 11px; font-weight: 700; }

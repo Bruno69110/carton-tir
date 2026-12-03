@@ -38,6 +38,7 @@ const state = {
   savedSeries: [],
   savedMatches: [],
   savedSeriesLoadError: null,
+  watch: null,
   defaultShotsPerCarton: loadDefaultShotsPerCarton()
 };
 
@@ -88,6 +89,8 @@ const elements = {
   skipNumberRange: document.getElementById("skip-number-range"),
   addImages: document.getElementById("add-images"),
   takePhoto: document.getElementById("take-photo"),
+  watchFolder: document.getElementById("watch-folder"),
+  watchStatus: document.getElementById("watch-status"),
   cameraDialog: document.getElementById("camera-dialog"),
   cameraVideo: document.getElementById("camera-video"),
   cameraPlaceholder: document.getElementById("camera-placeholder"),
@@ -648,19 +651,31 @@ async function analyzeTarget() {
   state.analysisBusy = true;
   render();
   try {
-    const image = await loadTargetImage(target);
-    const geometry = detectTargetGeometry(target, image);
-    if (!geometry) {
-      throw new Error("Disque noir introuvable. Essayez un scan plus contrasté ou calibrez manuellement.");
-    }
+    showToast(await runTargetAnalysis(target));
+    state.mode = "shots";
+    state.cursorPoint = null;
+  } catch (error) {
+    showToast(`Analyse impossible : ${error.message}`);
+  } finally {
+    state.analysisBusy = false;
+    render();
+  }
+}
+
+// Calibre la cible et repère les impacts ; renvoie le message de synthèse.
+async function runTargetAnalysis(target) {
+  const image = await loadTargetImage(target);
+  const geometry = detectTargetGeometry(target, image);
+  if (!geometry) {
+    throw new Error("Disque noir introuvable. Essayez un scan plus contrasté ou calibrez manuellement.");
+  }
+  {
     const expected = expectedShotsFor(target);
     const detections = detectImpactComponents(target, image, geometry, expected);
     target.center = geometry.center;
     target.outerRadiusPx = geometry.outerRadiusPx;
     target.shots = detections.shots;
     markTargetChanged(target);
-    state.mode = "shots";
-    state.cursorPoint = null;
     const zones = detections.componentCount;
     const shots = detections.shots.length;
     const ignoredWarning = detections.ignoredCount
@@ -678,16 +693,11 @@ async function analyzeTarget() {
     target.analysisNote = shots === 0
       ? `Cible calibrée, mais aucun impact plausible n’a été retenu. Ajoutez les ${expected} tirs manuellement.${ignoredWarning}`
       : `${countLabel} (${zones} zones contrastées analysées.)${detections.mergedCount > 0 ? mergedWarning : ""}${surplusWarning}${ignoredWarning} Vérifiez les marqueurs avant d’enregistrer.`;
-    showToast(shots === 0
+    return shots === 0
       ? "Aucun impact plausible détecté ; ajoutez-les manuellement."
       : shots === expected
         ? `${shots}/${expected} impacts proposés ; vérifiez les repères.`
-        : `${shots}/${expected} impacts trouvés ; complétez les tirs manquants.`);
-  } catch (error) {
-    showToast(`Analyse impossible : ${error.message}`);
-  } finally {
-    state.analysisBusy = false;
-    render();
+        : `${shots}/${expected} impacts trouvés ; complétez les tirs manquants.`;
   }
 }
 
@@ -1065,7 +1075,9 @@ function saveCurrentSeries() {
   state.savedSeries = updatedSeries;
   target.savedSeriesId = series.id;
   render();
-  showToast("Série enregistrée sur cet appareil.");
+  showToast(goToNextPendingTarget()
+    ? "Série enregistrée · carton suivant affiché."
+    : "Série enregistrée sur cet appareil.");
 }
 
 function addSeriesToActiveMatch() {
@@ -1098,7 +1110,8 @@ function addSeriesToActiveMatch() {
   render();
   const totals = matchTotals(match);
   const cartonLabel = cartonNumber === undefined ? "" : ` · carton N° ${cartonNumber}`;
-  showToast(`Série ajoutée au match${cartonLabel} : ${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs.`);
+  const movedToNext = goToNextPendingTarget();
+  showToast(`Série ajoutée au match${cartonLabel} : ${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs.${movedToNext ? " Carton suivant affiché." : ""}`);
 }
 
 function exportSavedSeries() {
@@ -1627,7 +1640,7 @@ function render() {
   state.targets.forEach((item, index) => {
     const option = document.createElement("option");
     option.value = String(item.id);
-    option.textContent = `${index + 1}. ${targetDisplayName(item)}`;
+    option.textContent = `${isTargetDone(item) ? "✓ " : ""}${index + 1}. ${targetDisplayName(item)}`;
     option.selected = item.id === state.activeId;
     elements.targetSelect.appendChild(option);
   });
@@ -1688,6 +1701,7 @@ function render() {
     || state.cropSelection.width < 40 || state.cropSelection.height < 40;
   elements.addImages.disabled = state.cropMode || state.analysisBusy;
   elements.takePhoto.disabled = state.cropMode || state.analysisBusy;
+  renderFolderWatch();
   elements.undoButton.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
   elements.clearButton.disabled = !target || target.shots.length === 0 || state.cropMode || state.analysisBusy;
   elements.saveSeries.disabled = !hasScoredShots(target)
@@ -1983,15 +1997,12 @@ elements.cameraPicker.addEventListener("change", async (event) => {
   await addFiles(files);
 });
 
-async function addFiles(files) {
+async function addFiles(files, { activate = true } = {}) {
   const imageFiles = files.filter((file) => file.type.startsWith("image/"));
   if (imageFiles.length !== files.length) {
     showToast("Certains fichiers n’ont pas été ajoutés : seuls les formats image sont acceptés.");
   }
-  if (imageFiles.length === 0) {
-    if (files.length === 0) return;
-    return;
-  }
+  if (imageFiles.length === 0) return [];
 
   const loaded = await Promise.all(imageFiles.map((file) => new Promise((resolve) => {
     const id = state.nextId++;
@@ -2022,13 +2033,157 @@ async function addFiles(files) {
   const validTargets = loaded.filter(Boolean);
   state.targets.push(...validTargets);
   if (validTargets.length) {
-    state.activeId = validTargets[0].id;
-    state.mode = "center";
-    state.cursorPoint = null;
+    if (activate) {
+      state.activeId = validTargets[0].id;
+      state.mode = "center";
+      state.cursorPoint = null;
+    }
     render();
   }
   if (validTargets.length !== imageFiles.length) {
     showToast("Au moins une image n’a pas pu être ouverte. Essayez un fichier JPG ou PNG.");
+  }
+  return validTargets;
+}
+
+// ---- Surveillance d’un dossier de scans (Chrome / Edge sur ordinateur) ----
+
+const WATCH_INTERVAL_MS = 2000;
+const WATCHED_IMAGE_PATTERN = /\.(jpe?g|png|webp)$/i;
+
+function supportsFolderWatch() {
+  return typeof window.showDirectoryPicker === "function";
+}
+
+function isTargetDone(target) {
+  return Boolean(target)
+    && (isSeriesStillSaved(target.matchSeriesId) || isSeriesStillSaved(target.savedSeriesId));
+}
+
+function selectTarget(target) {
+  state.activeId = target.id;
+  state.cursorPoint = null;
+  state.mode = !target.center ? "center" : !target.outerRadiusPx ? "radius" : "shots";
+}
+
+// Après validation d’un carton, passe au suivant qui reste à vérifier.
+function goToNextPendingTarget() {
+  const current = activeTarget();
+  const startIndex = current ? state.targets.indexOf(current) : -1;
+  const ordered = [...state.targets.slice(startIndex + 1), ...state.targets.slice(0, Math.max(0, startIndex))];
+  const next = ordered.find((target) => !isTargetDone(target));
+  if (!next) return false;
+  selectTarget(next);
+  render();
+  return true;
+}
+
+async function listFolderImages(handle) {
+  const items = [];
+  for await (const [name, entry] of handle.entries()) {
+    if (entry.kind !== "file" || !WATCHED_IMAGE_PATTERN.test(name)) continue;
+    items.push({ name, file: await entry.getFile() });
+  }
+  return items.sort((a, b) => a.file.lastModified - b.file.lastModified || a.name.localeCompare(b.name));
+}
+
+async function startFolderWatch() {
+  let handle;
+  try {
+    handle = await window.showDirectoryPicker({ id: "carton-scans", mode: "read" });
+  } catch (error) {
+    if (error.name !== "AbortError") showToast(`Impossible d’ouvrir le dossier : ${error.message}`);
+    return;
+  }
+
+  const watch = { handle, seen: new Set(), pending: new Map(), timer: null, busy: false, received: 0 };
+  try {
+    const existing = await listFolderImages(handle);
+    if (existing.length && !window.confirm(
+      `Le dossier « ${handle.name} » contient déjà ${existing.length} image(s).\n\nOK : les importer aussi.\nAnnuler : n’importer que les prochains scans.`
+    )) {
+      existing.forEach((item) => watch.seen.add(item.name));
+    }
+  } catch (error) {
+    showToast(`Lecture du dossier impossible : ${error.message}`);
+    return;
+  }
+
+  stopFolderWatch(false);
+  state.watch = watch;
+  watch.timer = window.setInterval(pollWatchedFolder, WATCH_INTERVAL_MS);
+  render();
+  showToast(`Dossier « ${handle.name} » surveillé : chaque nouveau scan sera importé et analysé.`);
+  pollWatchedFolder();
+}
+
+function stopFolderWatch(notify = true) {
+  if (!state.watch) return;
+  window.clearInterval(state.watch.timer);
+  const name = state.watch.handle.name;
+  state.watch = null;
+  render();
+  if (notify) showToast(`Surveillance du dossier « ${name} » arrêtée.`);
+}
+
+async function pollWatchedFolder() {
+  const watch = state.watch;
+  if (!watch || watch.busy) return;
+  watch.busy = true;
+  try {
+    const ready = [];
+    for (const { name, file } of await listFolderImages(watch.handle)) {
+      if (watch.seen.has(name)) continue;
+      // On attend que la taille du fichier soit stable : le scanner a fini d’écrire.
+      if (file.size > 0 && watch.pending.get(name) === file.size) {
+        watch.seen.add(name);
+        watch.pending.delete(name);
+        ready.push(file);
+      } else {
+        watch.pending.set(name, file.size);
+      }
+    }
+    if (ready.length && state.watch === watch) await importScannedFiles(ready, watch);
+  } catch (error) {
+    if (state.watch === watch) {
+      stopFolderWatch(false);
+      showToast(`Surveillance arrêtée : ${error.message}`);
+    }
+  } finally {
+    watch.busy = false;
+  }
+}
+
+async function importScannedFiles(files, watch) {
+  const current = activeTarget();
+  // Ne pas interrompre la vérification en cours : on ne bascule que si rien n’est en cours.
+  const activate = !current || isTargetDone(current);
+  const added = await addFiles(files, { activate });
+  watch.received += added.length;
+  for (const target of added) {
+    try {
+      await runTargetAnalysis(target);
+    } catch (error) {
+      target.analysisNote = `Analyse automatique impossible : ${error.message} Calibrez ce carton manuellement.`;
+    }
+    if (target.id === state.activeId) {
+      state.mode = target.outerRadiusPx ? "shots" : "center";
+    }
+  }
+  render();
+  const waiting = state.targets.filter((target) => !isTargetDone(target)).length;
+  showToast(`${added.length} scan(s) reçu(s) et analysé(s) · ${waiting} carton(s) à vérifier.`);
+}
+
+function renderFolderWatch() {
+  const supported = supportsFolderWatch();
+  elements.watchFolder.hidden = !supported;
+  elements.watchFolder.textContent = state.watch ? "Arrêter la surveillance" : "Surveiller un dossier";
+  elements.watchFolder.classList.toggle("is-active", Boolean(state.watch));
+  elements.watchStatus.hidden = !state.watch;
+  if (state.watch) {
+    const waiting = state.targets.filter((target) => !isTargetDone(target)).length;
+    elements.watchStatus.textContent = `Dossier « ${state.watch.handle.name} » surveillé · ${state.watch.received} scan(s) reçu(s) · ${waiting} carton(s) à vérifier. Enregistrer ou ajouter au match passe au carton suivant.`;
   }
 }
 
@@ -2112,6 +2267,10 @@ document.getElementById("empty-import").addEventListener("click", () => elements
 document.getElementById("empty-camera").addEventListener("click", openCamera);
 document.getElementById("add-images").addEventListener("click", () => elements.imagePicker.click());
 document.getElementById("take-photo").addEventListener("click", openCamera);
+elements.watchFolder.addEventListener("click", () => {
+  if (state.watch) stopFolderWatch();
+  else startFolderWatch();
+});
 document.getElementById("close-camera").addEventListener("click", () => elements.cameraDialog.close());
 elements.cameraDialog.addEventListener("close", stopCamera);
 elements.cameraDialog.addEventListener("cancel", stopCamera);
