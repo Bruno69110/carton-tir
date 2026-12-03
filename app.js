@@ -6,6 +6,8 @@ const DISCIPLINES = {
   "pistolet-10m": {
     label: "Pistolet 10 m",
     enabled: true,
+    shotsPerCartonOptions: [2, 5, 10],
+    defaultShotsPerCarton: 10,
     tenRingRadiusMm: 5.75,
     ringWidthMm: 8,
     outerRingRadiusMm: 77.75,
@@ -17,6 +19,8 @@ const DISCIPLINES = {
   "carabine-10m": {
     label: "Carabine 10 m",
     enabled: false,
+    shotsPerCartonOptions: [1, 2, 5],
+    defaultShotsPerCarton: 1,
     tenRingRadiusMm: 0.25,
     ringWidthMm: 2.5,
     outerRingRadiusMm: 22.75,
@@ -44,8 +48,6 @@ function pelletRadiusPx(target) {
   const discipline = disciplineOf(target);
   return target.outerRadiusPx * discipline.pelletRadiusMm / discipline.outerRingRadiusMm;
 }
-const SHOTS_PER_CARTON_OPTIONS = [2, 5, 10];
-const DEFAULT_SHOTS_PER_CARTON = 10;
 const SHOTS_PER_CARTON_KEY = "carton.shots-per-carton.v1";
 const MAX_SPLIT_SHOTS_PER_COMPONENT = 10;
 const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
@@ -77,34 +79,58 @@ const state = {
   savedMatches: [],
   savedSeriesLoadError: null,
   watch: null,
-  defaultShotsPerCarton: loadDefaultShotsPerCarton()
+  defaultShotsPerCarton: {
+    "pistolet-10m": loadDefaultShotsPerCarton("pistolet-10m"),
+    "carabine-10m": loadDefaultShotsPerCarton("carabine-10m")
+  }
 };
 
-function normalizeShotsPerCarton(value) {
-  const number = Number(value);
-  return SHOTS_PER_CARTON_OPTIONS.includes(number) ? number : null;
+function shotsPerCartonOptions(disciplineId = DEFAULT_DISCIPLINE) {
+  return (DISCIPLINES[disciplineId] || DISCIPLINES[DEFAULT_DISCIPLINE]).shotsPerCartonOptions;
 }
 
-function loadDefaultShotsPerCarton() {
+function normalizeShotsPerCarton(value, disciplineId = DEFAULT_DISCIPLINE) {
+  const number = Number(value);
+  return shotsPerCartonOptions(disciplineId).includes(number) ? number : null;
+}
+
+function defaultShotsPerCartonKey(disciplineId) {
+  return disciplineId === DEFAULT_DISCIPLINE
+    ? SHOTS_PER_CARTON_KEY
+    : `${SHOTS_PER_CARTON_KEY}.${disciplineId}`;
+}
+
+function loadDefaultShotsPerCarton(disciplineId) {
   try {
-    return normalizeShotsPerCarton(window.localStorage.getItem(SHOTS_PER_CARTON_KEY))
-      || DEFAULT_SHOTS_PER_CARTON;
+    return normalizeShotsPerCarton(
+      window.localStorage.getItem(defaultShotsPerCartonKey(disciplineId)),
+      disciplineId
+    ) || DISCIPLINES[disciplineId].defaultShotsPerCarton;
   } catch (error) {
-    return DEFAULT_SHOTS_PER_CARTON;
+    return DISCIPLINES[disciplineId].defaultShotsPerCarton;
   }
 }
 
-function setDefaultShotsPerCarton(value) {
-  state.defaultShotsPerCarton = value;
+function setDefaultShotsPerCarton(value, disciplineId) {
+  const normalized = normalizeShotsPerCarton(value, disciplineId);
+  if (!normalized) return;
+  state.defaultShotsPerCarton[disciplineId] = normalized;
   try {
-    window.localStorage.setItem(SHOTS_PER_CARTON_KEY, String(value));
+    window.localStorage.setItem(defaultShotsPerCartonKey(disciplineId), String(normalized));
   } catch (error) {
     // Préférence de confort : sans stockage, la valeur reste valable pour la session.
   }
 }
 
+function defaultShotsPerCartonFor(disciplineId) {
+  return normalizeShotsPerCarton(state.defaultShotsPerCarton[disciplineId], disciplineId)
+    || DISCIPLINES[disciplineId].defaultShotsPerCarton;
+}
+
 function expectedShotsFor(target) {
-  return normalizeShotsPerCarton(target && target.expectedShots) || state.defaultShotsPerCarton;
+  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  return normalizeShotsPerCarton(target && target.expectedShots, disciplineId)
+    || defaultShotsPerCartonFor(disciplineId);
 }
 
 // Demande confirmation si le nombre de tirs pointés ne correspond pas au carton.
@@ -183,6 +209,23 @@ const elements = {
   shotList: document.getElementById("shot-list"),
   toast: document.getElementById("toast")
 };
+
+function populateShotsPerCartonSelect(select, disciplineId, selectedValue, match = false) {
+  const options = shotsPerCartonOptions(disciplineId);
+  select.replaceChildren();
+  options.forEach((value) => {
+    const option = document.createElement("option");
+    option.value = String(value);
+    option.textContent = match
+      ? `${value} plomb${value === 1 ? "" : "s"} (${Math.ceil(MATCH_SHOT_LIMIT / value)} cartons)`
+      : String(value);
+    select.appendChild(option);
+  });
+  select.value = String(
+    normalizeShotsPerCarton(selectedValue, disciplineId)
+      || defaultShotsPerCartonFor(disciplineId)
+  );
+}
 
 function activeTarget() {
   return state.targets.find((target) => target.id === state.activeId) || null;
@@ -983,7 +1026,10 @@ function renderSavedMatches() {
     elements.matchSummary.classList.remove("is-over-limit");
   } else {
     const totals = matchTotals(activeMatch);
-    const perCarton = normalizeShotsPerCarton(activeMatch.shotsPerCarton);
+    const perCarton = normalizeShotsPerCarton(
+      activeMatch.shotsPerCarton,
+      activeMatch.discipline || DEFAULT_DISCIPLINE
+    );
     const countLabel = `${totals.shotCount}/${MATCH_SHOT_LIMIT} plombs${perCarton ? ` (${perCarton} par carton)` : ""}`;
     const totalLabel = `${totals.integerTotal} pts (${formatDecimal(totals.decimalTotal)})`;
     const nextCartonNumber = nextMatchCartonNumber(activeMatch);
@@ -1089,6 +1135,7 @@ async function startNewMatch() {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     date: new Date().toISOString(),
     status: "active",
+    discipline: cartonRange.discipline,
     shotsPerCarton: cartonRange.shotsPerCarton,
     ...(cartonRange.manual ? {} : {
       cartonNumberStart: cartonRange.first,
@@ -1099,9 +1146,12 @@ async function startNewMatch() {
   const updatedMatches = [nextMatch, ...matches];
   if (!persistSavedData(state.savedSeries, updatedMatches)) return;
   state.savedMatches = updatedMatches;
-  setDefaultShotsPerCarton(cartonRange.shotsPerCarton);
+  setDefaultShotsPerCarton(cartonRange.shotsPerCarton, cartonRange.discipline);
   const target = activeTarget();
-  if (target && !isSeriesStillSaved(target.savedSeriesId)) target.expectedShots = cartonRange.shotsPerCarton;
+  if (target && !isSeriesStillSaved(target.savedSeriesId)
+    && (target.discipline || DEFAULT_DISCIPLINE) === cartonRange.discipline) {
+    target.expectedShots = cartonRange.shotsPerCarton;
+  }
   render();
   const rangeLabel = hasMatchCartonRange(nextMatch)
     ? ` · cartons ${nextMatch.cartonNumberStart} à ${nextMatch.cartonNumberEnd}`
@@ -1700,7 +1750,8 @@ function render() {
   const hasTarget = Boolean(target);
   elements.cartonNumber.value = target && target.cartonNumber ? target.cartonNumber : "";
   elements.cartonNumber.disabled = !target || state.cropMode || state.analysisBusy;
-  elements.shotsPerCarton.value = String(expectedShotsFor(target));
+  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  populateShotsPerCartonSelect(elements.shotsPerCarton, disciplineId, expectedShotsFor(target));
   elements.shotsPerCarton.disabled = state.cropMode || state.analysisBusy;
   elements.analysisNote.hidden = !target || !target.analysisNote;
   elements.analysisNote.textContent = target && target.analysisNote ? target.analysisNote : "";
@@ -2186,7 +2237,7 @@ async function addImageFiles(imageFiles, { activate = true } = {}) {
       shots: [],
       analysisNote: null,
       zoom: MIN_IMAGE_ZOOM,
-      expectedShots: state.defaultShotsPerCarton,
+      expectedShots: defaultShotsPerCartonFor(DEFAULT_DISCIPLINE),
       discipline: DEFAULT_DISCIPLINE
     });
     image.onerror = () => {
@@ -2359,14 +2410,18 @@ function requestMatchCartonRange() {
   elements.numberRangeFirst.value = "";
   elements.numberRangeLast.value = "";
   elements.numberRangeError.textContent = "";
-  // En match, 2 plombs par carton est le cas le plus courant ; 10 est réservé à l’entraînement.
-  elements.matchShotsPerCarton.value = String(
-    state.defaultShotsPerCarton === 10 ? 2 : state.defaultShotsPerCarton
-  );
+  const target = activeTarget();
+  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  // En pistolet, conserver le choix de match à 2 ; 10 reste le réglage d’entraînement.
+  const defaultForMatch = defaultShotsPerCartonFor(disciplineId) === 10
+    ? 2
+    : defaultShotsPerCartonFor(disciplineId);
+  populateShotsPerCartonSelect(elements.matchShotsPerCarton, disciplineId, defaultForMatch, true);
   let lastEditedByHand = false;
 
   const selectedShotsPerCarton = () =>
-    normalizeShotsPerCarton(elements.matchShotsPerCarton.value) || 2;
+    normalizeShotsPerCarton(elements.matchShotsPerCarton.value, disciplineId)
+      || DISCIPLINES[disciplineId].defaultShotsPerCarton;
   const suggestLastNumber = () => {
     if (lastEditedByHand) return;
     const firstText = elements.numberRangeFirst.value.trim();
@@ -2392,9 +2447,13 @@ function requestMatchCartonRange() {
       elements.matchShotsPerCarton.removeEventListener("change", suggestLastNumber);
       elements.numberRangeLast.removeEventListener("input", handleLastInput);
       if (elements.numberRangeDialog.returnValue === "assign") {
-        resolve(selectedRange);
+        resolve({ ...selectedRange, discipline: disciplineId });
       } else if (elements.numberRangeDialog.returnValue === "manual") {
-        resolve({ manual: true, shotsPerCarton: selectedShotsPerCarton() });
+        resolve({
+          manual: true,
+          shotsPerCarton: selectedShotsPerCarton(),
+          discipline: disciplineId
+        });
       } else {
         resolve(null);
       }
@@ -2464,10 +2523,11 @@ elements.targetSelect.addEventListener("change", () => {
 });
 
 elements.shotsPerCarton.addEventListener("change", () => {
-  const value = normalizeShotsPerCarton(elements.shotsPerCarton.value);
-  if (!value) return;
-  setDefaultShotsPerCarton(value);
   const target = activeTarget();
+  const disciplineId = target && target.discipline || DEFAULT_DISCIPLINE;
+  const value = normalizeShotsPerCarton(elements.shotsPerCarton.value, disciplineId);
+  if (!value) return;
+  setDefaultShotsPerCarton(value, disciplineId);
   if (target) target.expectedShots = value;
   render();
 });
