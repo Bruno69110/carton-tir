@@ -329,7 +329,9 @@ function detectTargetGeometry(target, image) {
   const pixelCount = width * height;
   const visited = new Uint8Array(pixelCount);
   const queue = new Int32Array(pixelCount);
-  const minimumArea = pixelCount * 0.012;
+  // 0,4 % de l’image : le noir d’une cible carabine (Ø 30,5 mm) sur une page A4 entière
+  // n’en occupe que 1,2 %. La plus grande zone ronde l’emporte de toute façon.
+  const minimumArea = pixelCount * 0.004;
   let best = null;
 
   for (let start = 0; start < pixelCount; start += 1) {
