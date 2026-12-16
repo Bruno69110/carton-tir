@@ -259,6 +259,8 @@ select {
 .carton-number-field input:disabled { background: #f8f9f6; color: #98a198; }
 .carton-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
 .carton-fields select { min-height: 36px; }
+.carton-discipline-field { grid-column: 1 / -1; }
+.carton-discipline-field select { width: 100%; }
 .series-count.is-mismatch, .shot-list-hint-mismatch { color: #a35241; font-weight: 700; }
 .series-count.is-mismatch { background: #fbeee9; }
 .save-series-button { width: 100%; margin-top: 12px; }

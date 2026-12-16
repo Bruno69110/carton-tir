@@ -198,6 +198,7 @@ const elements = {
   integerTotal: document.getElementById("integer-total"),
   decimalTotal: document.getElementById("decimal-total"),
   cartonNumber: document.getElementById("carton-number"),
+  cartonDiscipline: document.getElementById("carton-discipline"),
   shotsPerCarton: document.getElementById("shots-per-carton"),
   matchShotsPerCarton: document.getElementById("match-shots-per-carton"),
   saveSeries: document.getElementById("save-series"),
@@ -806,7 +807,7 @@ async function runTargetAnalysis(target) {
       ? `${shots}/${expected} plombs repérés.`
       : `${shots}/${expected} plombs repérés : ajoutez manuellement ${expected - shots === 1 ? "le tir manquant" : `les ${expected - shots} tirs manquants`}.`;
     target.analysisNote = shots === 0
-      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. Ajoutez les ${expected} tirs manuellement.${ignoredWarning}`
+      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. ${expected === 1 ? "Ajoutez le tir manuellement." : `Ajoutez les ${expected} tirs manuellement.`}${ignoredWarning}`
       : `${countLabel} (${zones} zones contrastées analysées.)${detections.mergedCount > 0 ? mergedWarning : ""}${surplusWarning}${ignoredWarning} Vérifiez les marqueurs avant d’enregistrer.`;
     return shots === 0
       ? "Aucun impact plausible détecté ; ajoutez-les manuellement."
@@ -1789,6 +1790,8 @@ function render() {
   elements.cartonNumber.value = target && target.cartonNumber ? target.cartonNumber : "";
   elements.cartonNumber.disabled = !target || state.cropMode || state.analysisBusy;
   const disciplineId = target && target.discipline || state.selectedDiscipline;
+  elements.cartonDiscipline.value = disciplineId;
+  elements.cartonDiscipline.disabled = !target || state.cropMode || state.analysisBusy;
   populateShotsPerCartonSelect(elements.shotsPerCarton, disciplineId, expectedShotsFor(target));
   elements.shotsPerCarton.disabled = state.cropMode || state.analysisBusy;
   elements.analysisNote.hidden = !target || !target.analysisNote;
@@ -2564,7 +2567,7 @@ elements.disciplineToggle.addEventListener("click", (event) => {
   }
   state.selectedDiscipline = disciplineId;
   render();
-  showToast(`${discipline.label} sélectionnée pour les prochains cartons. Les cartons déjà importés gardent leur discipline.`);
+  showToast(`${discipline.label} sélectionnée pour les prochains cartons. Pour un carton déjà importé, changez sa discipline sous le score.`);
 });
 
 elements.targetSelect.addEventListener("change", () => {
@@ -2573,6 +2576,46 @@ elements.targetSelect.addEventListener("change", () => {
   const target = activeTarget();
   state.mode = target && !target.center ? "center" : target && !target.outerRadiusPx ? "radius" : "shots";
   render();
+});
+
+// Corrige la discipline d’un carton importé avec le mauvais choix : les dimensions
+// de la cible changent, donc le calibrage et les impacts sont refaits.
+elements.cartonDiscipline.addEventListener("change", async () => {
+  const target = activeTarget();
+  const disciplineId = elements.cartonDiscipline.value;
+  const discipline = DISCIPLINES[disciplineId];
+  if (!target || state.analysisBusy || state.cropMode || !discipline || !discipline.enabled
+    || disciplineId === (target.discipline || DEFAULT_DISCIPLINE)) {
+    render();
+    return;
+  }
+  if ((target.center || target.outerRadiusPx || target.shots.length)
+    && !window.confirm(`Passer ce carton en ${discipline.label} ? Le calibrage et les impacts seront refaits par une nouvelle analyse.`)) {
+    render();
+    return;
+  }
+
+  target.discipline = disciplineId;
+  target.expectedShots = defaultShotsPerCartonFor(disciplineId);
+  target.center = null;
+  target.outerRadiusPx = null;
+  target.shots = [];
+  target.analysisNote = null;
+  markTargetChanged(target);
+  state.cursorPoint = null;
+  state.mode = "center";
+  state.analysisBusy = true;
+  render();
+  try {
+    showToast(`${discipline.label} : ${await runTargetAnalysis(target)}`);
+    state.mode = "shots";
+  } catch (error) {
+    target.analysisNote = null;
+    showToast(`Carton passé en ${discipline.label}. Analyse impossible : ${error.message}`);
+  } finally {
+    state.analysisBusy = false;
+    render();
+  }
 });
 
 elements.shotsPerCarton.addEventListener("change", () => {

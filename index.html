@@ -10,7 +10,7 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <title>Carton — Tir 10 m</title>
     <link rel="stylesheet" href="styles.css">
-    <script src="app.js?v=11" defer></script>
+    <script src="app.js?v=12" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -148,6 +148,15 @@
             <label class="carton-number-field" for="carton-number">
               <span>Numéro imprimé sur le carton (facultatif)</span>
               <input id="carton-number" type="text" inputmode="numeric" autocomplete="off" maxlength="20" placeholder="Ex. 01" disabled>
+            </label>
+            <label class="carton-number-field carton-discipline-field" for="carton-discipline">
+              <span>Discipline de ce carton</span>
+              <span class="select-wrap">
+                <select id="carton-discipline" disabled>
+                  <option value="pistolet-10m">Pistolet 10 m</option>
+                  <option value="carabine-10m">Carabine 10 m</option>
+                </select>
+              </span>
             </label>
             <label class="carton-number-field" for="shots-per-carton">
               <span>Plombs par carton</span>
