@@ -297,6 +297,9 @@ function targetDistancePx(target, point) {
   return Math.hypot(point.x - target.center.x, (point.y - target.center.y) / radiusScaleYOf(target));
 }
 
+// Écart (mm) sous lequel un changement de dixième est signalé comme incertain.
+const DECIMAL_LIMIT_MM = 0.05;
+
 // Point entier d’un score décimal saisi : 0 hors cible, sinon la partie entière (10,4 → 10).
 function manualIntegerOf(decimal) {
   return decimal < 1 ? 0 : Math.floor(decimal + 1e-9);
@@ -353,6 +356,24 @@ function scoreShot(target, point) {
     (10 + (tenRadius + discipline.pelletRadiusMm - centerDistanceMm) / ringWidth) * 10 + 1e-9
   ) / 10;
   const decimal = Math.round(Math.min(integer + 0.9, Math.max(integer, issfDecimal)) * 10) / 10;
+  // Dixième à la limite : la mesure tombe tout près d’un changement de dixième. D’un
+  // scan à l’autre, le centre d’un même trou varie de quelques centièmes de millimètre,
+  // assez pour faire basculer le dixième ; la machine de notation peut trancher autrement.
+  const tenths = (10 + (tenRadius + discipline.pelletRadiusMm - centerDistanceMm) / ringWidth) * 10;
+  const tenthMm = ringWidth / 10;
+  const belowMm = (tenths - Math.floor(tenths + 1e-9)) * tenthMm;
+  const aboveMm = tenthMm - belowMm;
+  const lower = Math.round(Math.floor(tenths + 1e-9)) / 10;
+  if (decimal === Math.round(lower * 10) / 10) {
+    const pair = belowMm <= DECIMAL_LIMIT_MM && lower >= 1.1 - 1e-9
+      ? [lower - 0.1, lower]
+      : aboveMm <= DECIMAL_LIMIT_MM && lower <= 10.8 + 1e-9
+        ? [lower, lower + 0.1]
+        : null;
+    if (pair) {
+      uncertaintyReasons.push(`Dixième à la limite entre ${formatDecimal(Math.round(pair[0] * 10) / 10)} et ${formatDecimal(Math.round(pair[1] * 10) / 10)} (à moins de ${DECIMAL_LIMIT_MM.toLocaleString("fr-FR")} mm près) : vérifiez, ou saisissez le score de la machine.`);
+    }
+  }
   if (Number.isFinite(point.manualDecimal)) {
     // Score saisi à la main : il remplace le calcul, qui reste affiché pour comparaison.
     return {

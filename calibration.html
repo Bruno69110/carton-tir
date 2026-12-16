@@ -21,6 +21,7 @@
       .pill.ok, td.ok { color: var(--ok); background: var(--ok-bg); }
       .pill.miss, td.miss { color: var(--miss); background: var(--miss-bg); }
       .pill.bad, td.bad { color: var(--bad); background: var(--bad-bg); }
+      .pill.flagged, td.flagged { color: #5b5fa3; background: #ecedfa; }
       table { width: 100%; border-collapse: collapse; background: white; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
       th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
       th { background: #f0f2ec; font-size: 12px; color: var(--muted); font-weight: 600; }
@@ -131,19 +132,21 @@
           if (scores.length === 0) return { ...result, status: "miss", found: "Aucun impact" };
           result.status = scores.length === 1 && expectation.scores.some((value) => Math.abs(value - decimals[0]) < 0.05)
             ? "ok" : "bad";
+          if (result.status === "bad" && scores.length === 1 && scores[0].uncertaintyReasons.length) result.status = "flagged";
           return result;
         }
         if (scores.length !== expectation.shots) return { ...result, status: scores.length < expectation.shots ? "miss" : "bad" };
         if (expectation.total !== null) {
           const total = expectation.totalIsDecimal ? decimalTotal : integerTotal;
           result.status = Math.abs(total - expectation.total) < 0.05 ? "ok" : "bad";
+          if (result.status === "bad" && scores.some((score) => score.uncertaintyReasons.length)) result.status = "flagged";
         } else {
           result.status = "ok";
         }
         return result;
       }
 
-      const STATUS_LABELS = { ok: "Juste", miss: "Manqué", bad: "Faux" };
+      const STATUS_LABELS = { ok: "Juste", flagged: "Signalé", miss: "Manqué", bad: "Faux" };
 
       async function runCheck(files) {
         const app = await appReady;
@@ -179,7 +182,7 @@
           rowsElement.appendChild(row);
           console.log(`CALIB ${JSON.stringify(results[results.length - 1])}`);
         }
-        const counts = { ok: 0, miss: 0, bad: 0 };
+        const counts = { ok: 0, flagged: 0, miss: 0, bad: 0 };
         results.forEach((result) => { counts[result.status] += 1; });
         Object.entries(counts).forEach(([status, count]) => {
           const pill = document.createElement("span");
@@ -187,7 +190,7 @@
           pill.textContent = `${STATUS_LABELS[status]} : ${count}`;
           summaryElement.appendChild(pill);
         });
-        statusElement.textContent = `${results.length} carton(s) analysé(s). « Manqué » : impact non trouvé ; « Faux » : score ou nombre d’impacts erroné.`;
+        statusElement.textContent = `${results.length} carton(s) analysé(s). « Manqué » : impact non trouvé ; « Signalé » : score erroné, mais marqué « ? » par l’application ; « Faux » : score ou nombre d’impacts erroné sans avertissement.`;
         console.log(`CALIB-FIN ${JSON.stringify(counts)}`);
         return results;
       }
