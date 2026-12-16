@@ -54,6 +54,8 @@ const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
 const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const MATCH_SHOT_LIMIT = 60;
 const BULL_MORPHOLOGY_RADIUS = 1;
+const DARK_HOLE_LUMINANCE_RATIO = 0.5;
+const DARK_HOLE_MIN_BULL_LUMINANCE = 4;
 const TOUCH_POINTER_OFFSET_PX = 60;
 const MIN_IMAGE_ZOOM = 1;
 const MAX_IMAGE_ZOOM = 4;
@@ -266,13 +268,24 @@ function formatDecimal(value) {
   return value.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
+// Étirement vertical mesuré sur le scan (rayon vertical / rayon horizontal) ; 1 si inconnu.
+function radiusScaleYOf(target) {
+  const value = target && target.radiusScaleY;
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+// Distance au centre, ramenée à l’échelle horizontale (celle de outerRadiusPx).
+function targetDistancePx(target, point) {
+  return Math.hypot(point.x - target.center.x, (point.y - target.center.y) / radiusScaleYOf(target));
+}
+
 function scoreShot(target, point) {
   if (!target.center || !target.outerRadiusPx) return null;
 
   const discipline = disciplineOf(target);
   const tenRadius = discipline.tenRingRadiusMm;
   const ringWidth = discipline.ringWidthMm;
-  const distancePx = Math.hypot(point.x - target.center.x, point.y - target.center.y);
+  const distancePx = targetDistancePx(target, point);
   const centerDistanceMm = (distancePx / target.outerRadiusPx) * discipline.outerRingRadiusMm;
   const distanceMm = Math.max(0, centerDistanceMm - discipline.pelletRadiusMm);
   const uncertaintyReasons = [];
@@ -395,23 +408,182 @@ function detectTargetGeometry(target, image) {
 
   const scaleX = target.width / width;
   const scaleY = target.height / height;
-  const centerX = ((best.minX + best.maxX + 1) / 2) * scaleX;
-  const centerY = ((best.minY + best.maxY + 1) / 2) * scaleY;
-  const blackRadiusPx = ((best.maxX - best.minX + 1) * scaleX
-    + (best.maxY - best.minY + 1) * scaleY) / 4;
+  const coarse = {
+    center: {
+      x: ((best.minX + best.maxX + 1) / 2) * scaleX,
+      y: ((best.minY + best.maxY + 1) / 2) * scaleY
+    },
+    blackRadiusPx: ((best.maxX - best.minX + 1) * scaleX + (best.maxY - best.minY + 1) * scaleY) / 4
+  };
+  // La boîte englobante à basse résolution ne donne l’échelle qu’à ~2 % près :
+  // trop peu pour les dixièmes à la carabine. On recale le bord du disque noir
+  // à pleine résolution quand c’est possible.
+  const refined = refineBlackDisk(image, target.width, target.height, coarse) || coarse;
+  const centerX = refined.center.x;
+  const centerY = refined.center.y;
+  const blackRadiusPx = refined.blackRadiusPx;
+  const radiusScaleY = refined.radiusScaleY || 1;
   const discipline = disciplineOf(target);
   const outerRadiusPx = blackRadiusPx * (discipline.outerRingRadiusMm / blackAreaRadiusMm(discipline));
   const halfSide = outerRadiusPx * 1.08;
   const left = Math.max(0, centerX - halfSide);
-  const top = Math.max(0, centerY - halfSide);
+  const top = Math.max(0, centerY - halfSide * radiusScaleY);
   const right = Math.min(target.width, centerX + halfSide);
-  const bottom = Math.min(target.height, centerY + halfSide);
+  const bottom = Math.min(target.height, centerY + halfSide * radiusScaleY);
 
   return {
     center: { x: centerX, y: centerY },
     blackRadiusPx,
     outerRadiusPx,
+    radiusScaleY,
     crop: { x: left, y: top, width: right - left, height: bottom - top }
+  };
+}
+
+const DISK_REFINE_MAX_SIDE_PX = 1600;
+const DISK_REFINE_RAYS = 360;
+const MAX_SCAN_STRETCH = 0.06;
+
+// Ajuste un cercle (centre et rayon) sur le bord du disque noir, mesuré au
+// sous-pixel le long de rayons partant de l’extérieur. Les rayons perturbés par
+// un trou à cheval sur le bord sont écartés par un second ajustement robuste.
+function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
+  const half = coarse.blackRadiusPx * 1.3;
+  const sourceX = Math.max(0, Math.floor(coarse.center.x - half));
+  const sourceY = Math.max(0, Math.floor(coarse.center.y - half));
+  const sourceWidth = Math.min(imageWidth, Math.ceil(coarse.center.x + half)) - sourceX;
+  const sourceHeight = Math.min(imageHeight, Math.ceil(coarse.center.y + half)) - sourceY;
+  if (sourceWidth < 20 || sourceHeight < 20) return null;
+  const scale = Math.min(1, DISK_REFINE_MAX_SIDE_PX / Math.max(sourceWidth, sourceHeight));
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const luminanceAt = (x, y) => {
+    const offset = (y * width + x) * 4;
+    return 0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2];
+  };
+  const sample = (x, y) => {
+    if (x < 0 || y < 0 || x >= width - 1 || y >= height - 1) return null;
+    const left = Math.floor(x);
+    const top = Math.floor(y);
+    const fx = x - left;
+    const fy = y - top;
+    return (luminanceAt(left, top) * (1 - fx) + luminanceAt(left + 1, top) * fx) * (1 - fy)
+      + (luminanceAt(left, top + 1) * (1 - fx) + luminanceAt(left + 1, top + 1) * fx) * fy;
+  };
+
+  const centerX = (coarse.center.x - sourceX) * scale;
+  const centerY = (coarse.center.y - sourceY) * scale;
+  const radius = coarse.blackRadiusPx * scale;
+  const median = (values) => {
+    const sorted = values.filter((value) => value !== null).sort((a, b) => a - b);
+    return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+  };
+  const ringValues = (from, to) => {
+    const values = [];
+    for (let ray = 0; ray < DISK_REFINE_RAYS; ray += 2) {
+      const angle = (ray / DISK_REFINE_RAYS) * Math.PI * 2;
+      for (let factor = from; factor <= to; factor += 0.01) {
+        values.push(sample(centerX + Math.cos(angle) * radius * factor, centerY + Math.sin(angle) * radius * factor));
+      }
+    }
+    return values;
+  };
+  const blackLevel = median(ringValues(0.88, 0.95));
+  const paperLevel = median(ringValues(1.05, 1.1));
+  if (blackLevel === null || paperLevel === null || paperLevel - blackLevel < 40) return null;
+  const threshold = (blackLevel + paperLevel) / 2;
+  const sustain = Math.max(2, Math.round(radius * 0.02));
+
+  const edgePoints = [];
+  for (let ray = 0; ray < DISK_REFINE_RAYS; ray += 1) {
+    const angle = (ray / DISK_REFINE_RAYS) * Math.PI * 2;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const at = (r) => sample(centerX + cos * r, centerY + sin * r);
+    let previous = at(radius * 1.12);
+    for (let r = radius * 1.12 - 0.5; r >= radius * 0.85; r -= 0.5) {
+      const current = at(r);
+      if (current === null || previous === null) break;
+      if (current < threshold && previous >= threshold) {
+        let sustained = true;
+        for (let step = 1; step <= sustain; step += 1) {
+          const inner = at(r - step);
+          if (inner === null || inner >= threshold) {
+            sustained = false;
+            break;
+          }
+        }
+        if (sustained) {
+          const edgeRadius = r + 0.5 * (threshold - current) / (previous - current);
+          edgePoints.push({ x: centerX + cos * edgeRadius, y: centerY + sin * edgeRadius });
+          break;
+        }
+      }
+      previous = current;
+    }
+  }
+  if (edgePoints.length < DISK_REFINE_RAYS * 0.5) return null;
+
+  // Ajustement par moindres carrés d’une ellipse alignée sur les axes de l’image :
+  // un scanner à défilement peut étirer l’image d’un ou deux pour cent dans le
+  // sens d’avance du papier. Équation : x² + B·y² + C·x + D·y + E = 0.
+  const fitEllipse = (points) => {
+    const m = Array.from({ length: 4 }, () => [0, 0, 0, 0, 0]);
+    points.forEach((point) => {
+      const x = point.x - centerX;
+      const y = point.y - centerY;
+      const row = [y * y, x, y, 1];
+      const rhs = -x * x;
+      for (let i = 0; i < 4; i += 1) {
+        for (let j = 0; j < 4; j += 1) m[i][j] += row[i] * row[j];
+        m[i][4] += row[i] * rhs;
+      }
+    });
+    for (let col = 0; col < 4; col += 1) {
+      let pivot = col;
+      for (let row = col + 1; row < 4; row += 1) if (Math.abs(m[row][col]) > Math.abs(m[pivot][col])) pivot = row;
+      [m[col], m[pivot]] = [m[pivot], m[col]];
+      if (Math.abs(m[col][col]) < 1e-12) return null;
+      for (let row = 0; row < 4; row += 1) {
+        if (row === col) continue;
+        const factor = m[row][col] / m[col][col];
+        for (let k = col; k < 5; k += 1) m[row][k] -= factor * m[col][k];
+      }
+    }
+    const [b, c, d, e] = m.map((row, index) => row[4] / row[index]);
+    if (!(b > 0)) return null;
+    const x = -c / 2;
+    const y = -d / (2 * b);
+    const rx2 = x * x + b * y * y - e;
+    if (!(rx2 > 0)) return null;
+    const rx = Math.sqrt(rx2);
+    return { x: centerX + x, y: centerY + y, rx, ry: rx / Math.sqrt(b) };
+  };
+  const residualOf = (ellipse, { x, y }) =>
+    Math.abs(Math.hypot((x - ellipse.x) / ellipse.rx, (y - ellipse.y) / ellipse.ry) - 1) * ellipse.rx;
+
+  let ellipse = fitEllipse(edgePoints);
+  if (!ellipse) return null;
+  const residuals = edgePoints.map((point) => residualOf(ellipse, point));
+  const spread = median(residuals.slice()) * 1.4826;
+  const kept = edgePoints.filter((_, index) => residuals[index] <= Math.max(1, 3 * spread));
+  if (kept.length < DISK_REFINE_RAYS * 0.4) return null;
+  ellipse = fitEllipse(kept);
+  if (!ellipse || Math.abs(ellipse.rx / radius - 1) > 0.1) return null;
+  const radiusScaleY = ellipse.ry / ellipse.rx;
+  if (Math.abs(radiusScaleY - 1) > MAX_SCAN_STRETCH) return null;
+
+  return {
+    center: { x: sourceX + ellipse.x / scale, y: sourceY + ellipse.y / scale },
+    blackRadiusPx: ellipse.rx / scale,
+    radiusScaleY
   };
 }
 
@@ -437,8 +609,11 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const centerX = geometry.center.x * scaleX;
   const centerY = geometry.center.y * scaleY;
   const radiusX = geometry.outerRadiusPx * scaleX * 1.04;
-  const radiusY = geometry.outerRadiusPx * scaleY * 1.04;
+  const stretchY = geometry.radiusScaleY || 1;
+  const radiusY = geometry.outerRadiusPx * scaleY * stretchY * 1.04;
   const blackRadius = geometry.blackRadiusPx * scaleX;
+  // Distance au centre corrigée de l’étirement vertical du scan.
+  const radialDistanceOf = (x, y) => Math.hypot(x - centerX, (y - centerY) / stretchY);
   const discipline = disciplineOf(target);
   const pixelsPerMm = (geometry.outerRadiusPx / discipline.outerRingRadiusMm) * scaleX;
   const expectedHoleRadius = discipline.pelletRadiusMm * pixelsPerMm;
@@ -462,6 +637,23 @@ function detectImpactComponents(target, image, geometry, maxShots) {
     }
   }
   const contrastRadius = Math.max(2, Math.round(expectedHoleRadius * 2.5));
+
+  // Sur un scanner à défilement, le fond derrière le carton est noir : un trou dans
+  // le disque noir y apparaît alors plus noir encore que l’encre, et sans grain.
+  // On retient les pixels nettement plus sombres que le noir imprimé typique.
+  const bullSamples = [];
+  for (let y = Math.max(0, Math.floor(centerY - blackRadius * stretchY)); y <= Math.min(height - 1, centerY + blackRadius * stretchY); y += 2) {
+    for (let x = Math.max(0, Math.floor(centerX - blackRadius)); x <= Math.min(width - 1, centerX + blackRadius); x += 2) {
+      if (radialDistanceOf(x, y) > blackRadius * 0.85) continue;
+      const offset = (y * width + x) * 4;
+      bullSamples.push(0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2]);
+    }
+  }
+  bullSamples.sort((a, b) => a - b);
+  const bullLuminance = bullSamples.length ? bullSamples[Math.floor(bullSamples.length / 2)] : 0;
+  const darkHoleLuminance = bullLuminance >= DARK_HOLE_MIN_BULL_LUMINANCE
+    ? bullLuminance * DARK_HOLE_LUMINANCE_RATIO
+    : -1;
 
   function localLuminance(x, y) {
     x = Math.round(x);
@@ -494,7 +686,7 @@ function detectImpactComponents(target, image, geometry, maxShots) {
     const red = pixels[offset];
     const green = pixels[offset + 1];
     const blue = pixels[offset + 2];
-    const insideBlackBull = (x - centerX) ** 2 + (y - centerY) ** 2 <= blackRadius ** 2;
+    const insideBlackBull = radialDistanceOf(x, y) <= blackRadius;
     const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
     const radialDistance = Math.hypot(x - centerX, y - centerY) || 1;
     const backgroundLuminance = insideBlackBull
@@ -505,7 +697,8 @@ function detectImpactComponents(target, image, geometry, maxShots) {
       );
     const contrast = luminance - backgroundLuminance;
     if (insideBlackBull) {
-      return contrast >= Math.max(16, backgroundLuminance * 0.2) ? BRIGHT : 0;
+      if (contrast >= Math.max(16, backgroundLuminance * 0.2)) return BRIGHT;
+      return luminance <= darkHoleLuminance ? DARK : 0;
     }
     const contrastThreshold = Math.max(24, backgroundLuminance * 0.16);
     const colorSpread = Math.max(red, green, blue) - Math.min(red, green, blue);
@@ -526,12 +719,11 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const bullMaskRadius = blackRadius * 1.08;
   const bullLeft = Math.max(0, Math.floor(centerX - bullMaskRadius));
   const bullRight = Math.min(width - 1, Math.ceil(centerX + bullMaskRadius));
-  const bullTop = Math.max(0, Math.floor(centerY - bullMaskRadius));
-  const bullBottom = Math.min(height - 1, Math.ceil(centerY + bullMaskRadius));
-  const bullMaskRadiusSquared = bullMaskRadius ** 2;
+  const bullTop = Math.max(0, Math.floor(centerY - bullMaskRadius * stretchY));
+  const bullBottom = Math.min(height - 1, Math.ceil(centerY + bullMaskRadius * stretchY));
   for (let y = bullTop; y <= bullBottom; y += 1) {
     for (let x = bullLeft; x <= bullRight; x += 1) {
-      if ((x - centerX) ** 2 + (y - centerY) ** 2 > bullMaskRadiusSquared) continue;
+      if (radialDistanceOf(x, y) > bullMaskRadius) continue;
       const polarity = candidateMask[y * width + x];
       if (!polarity) continue;
       let allNeighborsDetected = true;
@@ -553,7 +745,7 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   for (let y = bullTop; y <= bullBottom; y += 1) {
     for (let x = bullLeft; x <= bullRight; x += 1) {
       const index = y * width + x;
-      if ((x - centerX) ** 2 + (y - centerY) ** 2 > bullMaskRadiusSquared) continue;
+      if (radialDistanceOf(x, y) > bullMaskRadius) continue;
       let openedNeighborPolarity = 0;
       for (let offsetY = -BULL_MORPHOLOGY_RADIUS; offsetY <= BULL_MORPHOLOGY_RADIUS && !openedNeighborPolarity; offsetY += 1) {
         for (let offsetX = -BULL_MORPHOLOGY_RADIUS; offsetX <= BULL_MORPHOLOGY_RADIUS; offsetX += 1) {
@@ -596,7 +788,7 @@ function detectImpactComponents(target, image, geometry, maxShots) {
       const y = Math.floor(current / width);
       sumX += x;
       sumY += y;
-      const radiusFromCenter = Math.hypot(x - centerX, y - centerY);
+      const radiusFromCenter = radialDistanceOf(x, y);
       sumRadius += radiusFromCenter;
       sumRadiusSquared += radiusFromCenter ** 2;
       minX = Math.min(minX, x);
@@ -790,6 +982,7 @@ async function runTargetAnalysis(target) {
     const detections = detectImpactComponents(target, image, geometry, expected);
     target.center = geometry.center;
     target.outerRadiusPx = geometry.outerRadiusPx;
+    target.radiusScaleY = geometry.radiusScaleY || 1;
     target.shots = detections.shots;
     markTargetChanged(target);
     const zones = detections.componentCount;
@@ -1520,10 +1713,11 @@ function renderOverlay(target) {
   overlay.removeAttribute("hidden");
 
   if (target.center && target.outerRadiusPx) {
-    overlay.appendChild(svgElement("circle", {
+    overlay.appendChild(svgElement("ellipse", {
       cx: target.center.x,
       cy: target.center.y,
-      r: target.outerRadiusPx,
+      rx: target.outerRadiusPx,
+      ry: target.outerRadiusPx * radiusScaleYOf(target),
       class: "overlay-calibration"
     }));
   }
@@ -1892,6 +2086,7 @@ function commitOverlayPoint(target, point, mode) {
   if (mode === "center") {
     target.center = point;
     target.outerRadiusPx = null;
+    target.radiusScaleY = 1;
     target.analysisNote = null;
     state.mode = "radius";
   } else if (mode === "radius") {
@@ -1903,9 +2098,14 @@ function commitOverlayPoint(target, point, mode) {
     if (elements.image.complete && elements.image.naturalWidth) {
       try {
         const geometry = detectTargetGeometry(target, elements.image);
+        if (geometry) {
+          // Le clic est ramené à l'échelle horizontale si le scan est étiré verticalement.
+          target.radiusScaleY = geometry.radiusScaleY || 1;
+          radius = targetDistancePx(target, point);
+        }
         if (geometry && Math.abs(radius - geometry.blackRadiusPx) <= geometry.blackRadiusPx * 0.22) {
           radius = geometry.outerRadiusPx;
-          showToast("Bord du cercle 7 reconnu : calibrage converti au cercle 1.");
+          showToast(`Bord du cercle ${disciplineOf(target).blackOuterRing} reconnu : calibrage converti au cercle 1.`);
         } else if (!geometry) {
           showToast("Disque noir non détecté ; le point est interprété comme le cercle 1.");
         }
@@ -2597,6 +2797,7 @@ elements.cartonDiscipline.addEventListener("change", async () => {
 
   target.discipline = disciplineId;
   target.expectedShots = defaultShotsPerCartonFor(disciplineId);
+  target.radiusScaleY = 1;
   target.center = null;
   target.outerRadiusPx = null;
   target.shots = [];
