@@ -284,7 +284,10 @@ select {
 .shot-number { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 50%; background: #f2f4f0; color: #738075; font-size: 9px; font-weight: 600; }
 .shot-warning { flex: 0 0 16px; width: 16px; height: 16px; display: grid; place-items: center; border: 1px solid #e8c56d; border-radius: 50%; background: #fff3cf; color: #91620a; font-size: 10px; font-weight: 800; }
 .shot-score-integer { flex: 1; color: #38433b; font-size: 11px; font-weight: 600; }
-.shot-score-decimal { color: var(--green); font-size: 11px; font-weight: 700; }
+.shot-score-decimal { min-width: 42px; padding: 3px 6px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--green); font: inherit; font-size: 11px; font-weight: 700; text-align: right; cursor: pointer; }
+.shot-score-decimal:hover, .shot-score-decimal:focus-visible { border-color: #cfd8cd; background: #f6f8f4; }
+.shot-score-manual { border-color: #b9c9e6; background: #eef3fc; color: #2f4f86; }
+.shot-score-input { width: 56px; padding: 3px 6px; border: 1px solid var(--green); border-radius: 5px; font: inherit; font-size: 12px; font-weight: 700; text-align: right; }
 .shot-remove { width: 23px; height: 23px; border: 0; border-radius: 5px; background: transparent; color: #9aa29b; font-size: 15px; }
 .shot-remove:hover { background: #fff1ed; color: #a35241; }
 .score-footer { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding-top: 13px; border-top: 1px solid #eff1ee; }

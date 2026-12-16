@@ -297,6 +297,21 @@ function targetDistancePx(target, point) {
   return Math.hypot(point.x - target.center.x, (point.y - target.center.y) / radiusScaleYOf(target));
 }
 
+// Point entier d’un score décimal saisi : 0 hors cible, sinon la partie entière (10,4 → 10).
+function manualIntegerOf(decimal) {
+  return decimal < 1 ? 0 : Math.floor(decimal + 1e-9);
+}
+
+// Lit un score saisi (« 9,4 », « 9.4 », « 10 ») ; null si vide, undefined si invalide.
+function parseManualScore(text) {
+  const cleaned = String(text || "").trim().replace(",", ".");
+  if (!cleaned) return null;
+  if (!/^\d{1,2}(\.\d)?$/.test(cleaned)) return undefined;
+  const value = Number(cleaned);
+  if (value === 0 || (value >= 1 && value <= 10.9)) return Math.round(value * 10) / 10;
+  return undefined;
+}
+
 function scoreShot(target, point) {
   if (!target.center || !target.outerRadiusPx) return null;
 
@@ -323,6 +338,9 @@ function scoreShot(target, point) {
   const withUncertainty = (integer, decimal) => ({ integer, decimal, uncertaintyReasons });
 
   if (distanceMm > discipline.outerRingRadiusMm + 1e-9) {
+    if (Number.isFinite(point.manualDecimal)) {
+      return { integer: manualIntegerOf(point.manualDecimal), decimal: point.manualDecimal, uncertaintyReasons: [], manual: true, computedDecimal: 0 };
+    }
     return withUncertainty(0, 0);
   }
 
@@ -334,8 +352,18 @@ function scoreShot(target, point) {
   const issfDecimal = Math.floor(
     (10 + (tenRadius + discipline.pelletRadiusMm - centerDistanceMm) / ringWidth) * 10 + 1e-9
   ) / 10;
-  const decimal = Math.min(integer + 0.9, Math.max(integer, issfDecimal));
-  return withUncertainty(integer, Math.round(decimal * 10) / 10);
+  const decimal = Math.round(Math.min(integer + 0.9, Math.max(integer, issfDecimal)) * 10) / 10;
+  if (Number.isFinite(point.manualDecimal)) {
+    // Score saisi à la main : il remplace le calcul, qui reste affiché pour comparaison.
+    return {
+      integer: manualIntegerOf(point.manualDecimal),
+      decimal: point.manualDecimal,
+      uncertaintyReasons: [],
+      manual: true,
+      computedDecimal: decimal
+    };
+  }
+  return withUncertainty(integer, decimal);
 }
 
 async function loadTargetImage(target) {
@@ -2273,7 +2301,7 @@ function renderOverlay(target) {
           ? "overlay-shot-index overlay-shot-index-uncertain"
           : "overlay-shot-index"
       });
-      label.textContent = `${index + 1}${isUncertain ? "?" : ""}`;
+      label.textContent = `${index + 1}${isUncertain ? "?" : score && score.manual ? "✎" : ""}`;
       label.style.fontSize = `${labelFontSize}px`;
       overlay.appendChild(label);
     }
@@ -2353,10 +2381,11 @@ function renderShotList(target) {
   elements.integerTotal.textContent = String(integerTotal);
   elements.decimalTotal.textContent = formatDecimal(Math.round(decimalTotal * 10) / 10);
   const uncertainCount = scores.filter((score) => score.uncertaintyReasons.length > 0).length;
+  const manualCount = scores.filter((score) => score.manual).length;
   const countWarning = scores.length > expected
     ? ` · ${scores.length - expected} de trop`
     : countMismatch ? ` · ${expected - scores.length} manquant(s)` : "";
-  elements.shotListHint.textContent = `${scores.length} ${unit}${countWarning}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}`;
+  elements.shotListHint.textContent = `${scores.length} ${unit}${countWarning}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}${manualCount ? ` · ${manualCount} saisi(s) à la main` : ""}`;
   elements.shotListHint.classList.toggle("shot-list-hint-mismatch", scores.length > expected);
 
   scores.forEach((score, index) => {
@@ -2380,9 +2409,18 @@ function renderShotList(target) {
     const integer = document.createElement("span");
     integer.className = "shot-score-integer";
     integer.textContent = `${score.integer} pts`;
-    const decimal = document.createElement("span");
-    decimal.className = "shot-score-decimal";
-    decimal.textContent = formatDecimal(score.decimal);
+    const point = target.shots[index];
+    const decimal = document.createElement("button");
+    decimal.type = "button";
+    decimal.className = score.manual ? "shot-score-decimal shot-score-manual" : "shot-score-decimal";
+    decimal.textContent = score.manual ? `${formatDecimal(score.decimal)} ✎` : formatDecimal(score.decimal);
+    decimal.title = score.manual
+      ? `Score saisi à la main (calcul : ${formatDecimal(score.computedDecimal)}). Cliquer pour le modifier.`
+      : "Cliquer pour saisir le score à la main.";
+    decimal.setAttribute("aria-label", score.manual
+      ? `Impact ${index + 1} : ${formatDecimal(score.decimal)} saisi à la main, calcul ${formatDecimal(score.computedDecimal)}. Modifier`
+      : `Impact ${index + 1} : ${formatDecimal(score.decimal)}. Saisir le score à la main`);
+    decimal.addEventListener("click", () => editShotScore(target, point, row, decimal, index));
     const remove = document.createElement("button");
     remove.className = "shot-remove";
     remove.type = "button";
@@ -2400,6 +2438,56 @@ function renderShotList(target) {
     row.append(integer, decimal, remove);
     elements.shotList.appendChild(row);
   });
+}
+
+// Remplace le score d’un impact par une saisie manuelle (« 9,4 ») ; vide = calcul automatique.
+function editShotScore(target, point, row, button, index) {
+  const score = scoreShot(target, point);
+  const input = document.createElement("input");
+  input.type = "text";
+  input.inputMode = "decimal";
+  input.className = "shot-score-input";
+  input.value = score ? formatDecimal(score.decimal) : "";
+  input.placeholder = "ex. 9,4";
+  input.setAttribute("aria-label", `Score de l’impact ${index + 1} (vide pour revenir au calcul)`);
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    if (commit) {
+      const value = parseManualScore(input.value);
+      if (value === undefined) {
+        showToast("Score invalide : saisir 0 ou un score de 1,0 à 10,9 (par exemple 9,4).");
+        input.focus();
+        input.select();
+        return;
+      }
+      finished = true;
+      const computed = scoreShot(target, { ...point, manualDecimal: undefined });
+      const previous = Number.isFinite(point.manualDecimal) ? point.manualDecimal : null;
+      // Saisir le score calculé revient à retirer la saisie manuelle.
+      const next = value === null || (computed && value === computed.decimal) ? null : value;
+      if (next === null) delete point.manualDecimal;
+      else point.manualDecimal = next;
+      if (next !== previous) markTargetChanged(target);
+    } else {
+      finished = true;
+    }
+    render();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
+  button.replaceWith(input);
+  row.classList.add("shot-row-editing");
+  input.focus();
+  input.select();
 }
 
 function renderCalibration(target) {
