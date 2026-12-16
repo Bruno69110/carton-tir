@@ -55,7 +55,7 @@ const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const MATCH_SHOT_LIMIT = 60;
 const BULL_MORPHOLOGY_RADIUS = 1;
 const DARK_HOLE_LUMINANCE_RATIO = 0.5;
-const DARK_HOLE_MIN_BULL_LUMINANCE = 4;
+const DARK_HOLE_MIN_BULL_LUMINANCE = 1;
 const TOUCH_POINTER_OFFSET_PX = 60;
 const MIN_IMAGE_ZOOM = 1;
 const MAX_IMAGE_ZOOM = 4;
@@ -352,10 +352,7 @@ function detectTargetGeometry(target, image) {
   context.drawImage(image, 0, 0, width, height);
   const pixels = context.getImageData(0, 0, width, height).data;
   const pixelCount = width * height;
-  const visited = new Uint8Array(pixelCount);
   const queue = new Int32Array(pixelCount);
-  // Masque des pixels sombres, puis fermeture morphologique 3 × 3 : les anneaux fins
-  // imprimés en clair dans le disque noir ne doivent pas le découper en anneaux séparés.
   const rawDark = new Uint8Array(pixelCount);
   for (let index = 0; index < pixelCount; index += 1) {
     const offset = index * 4;
@@ -380,81 +377,87 @@ function detectTargetGeometry(target, image) {
     }
     return result;
   };
-  const darkMask = neighbourhood3x3(neighbourhood3x3(rawDark, true), false);
   // 0,4 % de l’image : le noir d’une cible carabine (Ø 30,5 mm) sur une page A4 entière
-  // n’en occupe que 1,2 %. La plus grande zone ronde l’emporte de toute façon.
+  // n’en occupe que 1,2 %.
   const minimumArea = pixelCount * 0.004;
-  let best = null;
-
-  for (let start = 0; start < pixelCount; start += 1) {
-    if (visited[start]) continue;
-    visited[start] = 1;
-    if (!darkMask[start]) continue;
-
-    let head = 0;
-    let tail = 0;
-    let minX = width;
-    let minY = height;
-    let maxX = 0;
-    let maxY = 0;
-    let touchesEdge = false;
-    queue[tail] = start;
-    tail += 1;
-
-    while (head < tail) {
-      const current = queue[head];
-      head += 1;
-      const x = current % width;
-      const y = Math.floor(current / width);
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
-      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) touchesEdge = true;
-
-      const neighbours = [
-        x > 0 ? current - 1 : -1,
-        x + 1 < width ? current + 1 : -1,
-        y > 0 ? current - width : -1,
-        y + 1 < height ? current + width : -1
-      ];
-      neighbours.forEach((neighbour) => {
-        if (neighbour < 0 || visited[neighbour]) return;
-        visited[neighbour] = 1;
-        if (darkMask[neighbour]) {
-          queue[tail] = neighbour;
-          tail += 1;
-        }
-      });
-    }
-
-    const boxWidth = maxX - minX + 1;
-    const boxHeight = maxY - minY + 1;
-    const circularity = tail / (boxWidth * boxHeight);
-    if (touchesEdge || tail < minimumArea || boxWidth < 1 || boxHeight < 1) continue;
-    // Le disque noir n'occupe jamais presque toute l'image (image en négatif, fond sombre…).
-    if (boxWidth > width * 0.9 || boxHeight > height * 0.9) continue;
-    if (boxWidth / boxHeight < 0.7 || boxWidth / boxHeight > 1.3 || circularity < 0.45) continue;
-    if (!best || tail > best.area) {
-      best = { area: tail, minX, minY, maxX, maxY };
-    }
-  }
-
-  if (!best) return null;
-
   const scaleX = target.width / width;
   const scaleY = target.height / height;
-  const coarse = {
-    center: {
-      x: ((best.minX + best.maxX + 1) / 2) * scaleX,
-      y: ((best.minY + best.maxY + 1) / 2) * scaleY
-    },
-    blackRadiusPx: ((best.maxX - best.minX + 1) * scaleX + (best.maxY - best.minY + 1) * scaleY) / 4
+
+  // Zones sombres, compactes et rondes d’un masque : candidates au disque noir.
+  const roundDarkRegions = (mask) => {
+    const visited = new Uint8Array(pixelCount);
+    const regions = [];
+    for (let start = 0; start < pixelCount; start += 1) {
+      if (visited[start]) continue;
+      visited[start] = 1;
+      if (!mask[start]) continue;
+      let head = 0;
+      let tail = 0;
+      let minX = width;
+      let minY = height;
+      let maxX = 0;
+      let maxY = 0;
+      let touchesEdge = false;
+      queue[tail++] = start;
+      while (head < tail) {
+        const current = queue[head++];
+        const x = current % width;
+        const y = Math.floor(current / width);
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+        if (x === 0 || y === 0 || x === width - 1 || y === height - 1) touchesEdge = true;
+        const neighbours = [
+          x > 0 ? current - 1 : -1,
+          x + 1 < width ? current + 1 : -1,
+          y > 0 ? current - width : -1,
+          y + 1 < height ? current + width : -1
+        ];
+        neighbours.forEach((neighbour) => {
+          if (neighbour < 0 || visited[neighbour]) return;
+          visited[neighbour] = 1;
+          if (mask[neighbour]) queue[tail++] = neighbour;
+        });
+      }
+      const boxWidth = maxX - minX + 1;
+      const boxHeight = maxY - minY + 1;
+      if (touchesEdge || tail < minimumArea) continue;
+      // Le disque noir n’occupe jamais presque toute l’image (image en négatif, fond sombre…).
+      if (boxWidth > width * 0.9 || boxHeight > height * 0.9) continue;
+      if (boxWidth / boxHeight < 0.7 || boxWidth / boxHeight > 1.3 || tail / (boxWidth * boxHeight) < 0.45) continue;
+      regions.push({
+        area: tail,
+        center: { x: ((minX + maxX + 1) / 2) * scaleX, y: ((minY + maxY + 1) / 2) * scaleY },
+        blackRadiusPx: (boxWidth * scaleX + boxHeight * scaleY) / 4
+      });
+    }
+    return regions;
   };
-  // La boîte englobante à basse résolution ne donne l’échelle qu’à ~2 % près :
-  // trop peu pour les dixièmes à la carabine. On recale le bord du disque noir
-  // à pleine résolution quand c’est possible.
-  const refined = refineBlackDisk(image, target.width, target.height, coarse) || coarse;
+
+  // Deux masques : brut, et « fermé » (lignes claires fines comblées). Le masque fermé
+  // garde entier un disque noir découpé par des anneaux imprimés en clair, mais peut
+  // souder au disque les chiffres sombres voisins. On garde la plus grande zone dont
+  // le bord se laisse ajuster comme un vrai disque à pleine résolution.
+  const rawRegions = roundDarkRegions(rawDark);
+  const candidates = [...rawRegions, ...roundDarkRegions(neighbourhood3x3(neighbourhood3x3(rawDark, true), false))]
+    .sort((a, b) => b.area - a.area);
+  if (!candidates.length) return null;
+  let coarse = null;
+  let refined = null;
+  for (const candidate of candidates) {
+    const fit = refineBlackDisk(image, target.width, target.height, candidate);
+    if (fit) {
+      coarse = candidate;
+      refined = fit;
+      break;
+    }
+  }
+  if (!refined) {
+    // Aucun bord net : estimation grossière sur la plus grande zone du masque brut.
+    coarse = rawRegions.sort((a, b) => b.area - a.area)[0] || candidates[0];
+    refined = coarse;
+  }
   const blackRadiusPx = refined.blackRadiusPx;
   const discipline = disciplineOf(target);
   // Référence finale : les anneaux imprimés, quand ils sont assez visibles.
