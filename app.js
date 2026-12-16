@@ -581,7 +581,8 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
   if (Math.abs(radiusScaleY - 1) > MAX_SCAN_STRETCH) return null;
 
   return {
-    center: { x: sourceX + ellipse.x / scale, y: sourceY + ellipse.y / scale },
+    // Les positions échantillonnées ont leurs centres de pixels sur les entiers.
+    center: { x: sourceX + (ellipse.x + 0.5) / scale, y: sourceY + (ellipse.y + 0.5) / scale },
     blackRadiusPx: ellipse.rx / scale,
     radiusScaleY
   };
@@ -618,6 +619,7 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const pixelsPerMm = (geometry.outerRadiusPx / discipline.outerRingRadiusMm) * scaleX;
   const expectedHoleRadius = discipline.pelletRadiusMm * pixelsPerMm;
   const expectedHoleArea = Math.PI * expectedHoleRadius ** 2;
+  const fullHoleRadiusPx = discipline.pelletRadiusMm * geometry.outerRadiusPx / discipline.outerRingRadiusMm;
   const scoringRingRadii = Array.from({ length: 10 }, (_, index) =>
     ringRadiusMm(discipline, index + 1) * pixelsPerMm);
   const minimumArea = Math.max(14, expectedHoleArea * 0.18);
@@ -833,6 +835,7 @@ function detectImpactComponents(target, image, geometry, maxShots) {
       boxWidth,
       boxHeight,
       density: tail / (boxWidth * boxHeight),
+      polarity: polarity === BRIGHT ? "bright" : "dark",
       pixels: Array.from(queue.subarray(0, tail))
     });
   }
@@ -875,7 +878,13 @@ function detectImpactComponents(target, image, geometry, maxShots) {
       return;
     }
     if (detectedCount > 1) mergedCount += 1;
-    shots.push(...splitImpactComponent(component, detectedCount, width, scaleX, scaleY));
+    const componentShots = splitImpactComponent(component, detectedCount, width, scaleX, scaleY);
+    if (detectedCount === 1) {
+      const refined = refineHoleCenter(image, componentShots[0], component.polarity, fullHoleRadiusPx,
+        bullLuminance, geometry.blackRadiusPx, geometry, stretchY);
+      if (refined) componentShots[0] = { ...componentShots[0], ...refined };
+    }
+    shots.push(...componentShots);
   });
 
   return {
@@ -887,6 +896,148 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   };
 }
 
+const HOLE_REFINE_WINDOW_FACTOR = 1.7;
+const HOLE_REFINE_MAX_SIDE_PX = 400;
+const HOLE_REFINE_LEVEL_FRACTION = 0.4;
+
+// Recalcule le centre d’un trou isolé du disque noir sur l’image à pleine
+// résolution. La détection par contraste local ne garde que la partie la plus
+// nette du trou : sur un scanner à plat, l’ombre grise un côté du trou et
+// décale ce centre de plusieurs dixièmes de millimètre. Ici, tout pixel plus
+// proche du niveau du trou que de celui de l’encre est compté, ombre comprise ;
+// les anneaux imprimés, trop fins, sont écartés par une ouverture morphologique.
+function refineHoleCenter(image, point, polarity, holeRadiusPx, bullLuminance, bullRadiusPx, geometry, stretchY) {
+  const radialDistance = Math.hypot(point.x - geometry.center.x, (point.y - geometry.center.y) / stretchY);
+  if (radialDistance + holeRadiusPx * 1.2 > bullRadiusPx) return null;
+
+  const half = holeRadiusPx * HOLE_REFINE_WINDOW_FACTOR;
+  const sourceX = Math.max(0, Math.floor(point.x - half));
+  const sourceY = Math.max(0, Math.floor(point.y - half * stretchY));
+  const sourceWidth = Math.min(image.naturalWidth || image.width, Math.ceil(point.x + half)) - sourceX;
+  const sourceHeight = Math.min(image.naturalHeight || image.height, Math.ceil(point.y + half * stretchY)) - sourceY;
+  if (sourceWidth < 8 || sourceHeight < 8) return null;
+  const scale = Math.min(1, HOLE_REFINE_MAX_SIDE_PX / Math.max(sourceWidth, sourceHeight));
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+
+  const radius = holeRadiusPx * scale;
+  // Indices de pixels du canevas : le pixel j a son centre en j + 0,5.
+  const centerX = (point.x - sourceX) * scale - 0.5;
+  const centerY = (point.y - sourceY) * scale - 0.5;
+  const insideWindow = (x, y) =>
+    Math.hypot(x - centerX, (y - centerY) / stretchY) <= radius * HOLE_REFINE_WINDOW_FACTOR;
+  const luminance = new Float32Array(width * height);
+  const holeValues = [];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = y * width + x;
+      const offset = index * 4;
+      const red = pixels[offset];
+      const green = pixels[offset + 1];
+      const blue = pixels[offset + 2];
+      luminance[index] = 0.299 * red + 0.587 * green + 0.114 * blue;
+      if (Math.hypot(x - centerX, (y - centerY) / stretchY) <= radius * 0.6) holeValues.push(luminance[index]);
+    }
+  }
+  if (holeValues.length < 10) return null;
+  holeValues.sort((a, b) => a - b);
+  const holeLevel = polarity === "bright"
+    ? holeValues[Math.floor(holeValues.length * 0.9)]
+    : holeValues[Math.floor(holeValues.length * 0.1)];
+  if (Math.abs(holeLevel - bullLuminance) < 3) return null;
+  const threshold = bullLuminance + HOLE_REFINE_LEVEL_FRACTION * (holeLevel - bullLuminance);
+  const rawMask = new Uint8Array(width * height);
+  for (let index = 0; index < rawMask.length; index += 1) {
+    rawMask[index] = polarity === "bright" ? luminance[index] >= threshold : luminance[index] <= threshold;
+  }
+  // Ouverture morphologique (érosion puis dilatation, carré séparable) : retire les
+  // structures plus fines qu'un cinquième du rayon du trou, comme les anneaux imprimés,
+  // sans écarter un lambeau de papier resté dans le trou.
+  const filterRuns = (source, size, keepIfAll) => {
+    const horizontal = new Uint8Array(source.length);
+    const result = new Uint8Array(source.length);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let value = keepIfAll ? 1 : 0;
+        for (let k = -size; k <= size; k += 1) {
+          const nx = x + k;
+          const inside = nx >= 0 && nx < width ? source[y * width + nx] : 0;
+          if (keepIfAll && !inside) { value = 0; break; }
+          if (!keepIfAll && inside) { value = 1; break; }
+        }
+        horizontal[y * width + x] = value;
+      }
+    }
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let value = keepIfAll ? 1 : 0;
+        for (let k = -size; k <= size; k += 1) {
+          const ny = y + k;
+          const inside = ny >= 0 && ny < height ? horizontal[ny * width + x] : 0;
+          if (keepIfAll && !inside) { value = 0; break; }
+          if (!keepIfAll && inside) { value = 1; break; }
+        }
+        result[y * width + x] = value;
+      }
+    }
+    return result;
+  };
+  const openingSize = Math.max(1, Math.round(radius * 0.1));
+  const holeMask = filterRuns(filterRuns(rawMask, openingSize, true), openingSize, false);
+  const belongsToHole = (index) => holeMask[index] === 1;
+
+  // Croissance de région depuis le pixel du trou le plus proche du centre estimé.
+  let seed = -1;
+  let seedDistance = Infinity;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const distance = Math.hypot(x - centerX, y - centerY);
+      if (distance <= radius * 0.5 && distance < seedDistance && belongsToHole(y * width + x)) {
+        seed = y * width + x;
+        seedDistance = distance;
+      }
+    }
+  }
+  if (seed < 0) return null;
+  const visited = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+  let sumX = 0;
+  let sumY = 0;
+  queue[tail++] = seed;
+  visited[seed] = 1;
+  while (head < tail) {
+    const current = queue[head++];
+    const x = current % width;
+    const y = Math.floor(current / width);
+    sumX += x;
+    sumY += y;
+    [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].forEach(([nx, ny]) => {
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height || !insideWindow(nx, ny)) return;
+      const neighbour = ny * width + nx;
+      if (visited[neighbour] || !belongsToHole(neighbour)) return;
+      visited[neighbour] = 1;
+      queue[tail++] = neighbour;
+    });
+  }
+
+  const expectedArea = Math.PI * radius * radius * stretchY;
+  if (tail < expectedArea * 0.4 || tail > expectedArea * 1.8) return null;
+  const refinedX = sourceX + (sumX / tail + 0.5) / scale;
+  const refinedY = sourceY + (sumY / tail + 0.5) / scale;
+  if (Math.hypot(refinedX - point.x, refinedY - point.y) > holeRadiusPx * 0.6) return null;
+  return { x: refinedX, y: refinedY };
+}
+
+
 function splitImpactComponent(component, count, width, scaleX, scaleY) {
   const points = component.pixels.map((pixel) => ({
     x: pixel % width,
@@ -894,7 +1045,7 @@ function splitImpactComponent(component, count, width, scaleX, scaleY) {
   }));
   const meanX = component.centerX;
   const meanY = component.centerY;
-  if (count === 1) return [{ x: meanX / scaleX, y: meanY / scaleY }];
+  if (count === 1) return [{ x: (meanX + 0.5) / scaleX, y: (meanY + 0.5) / scaleY }];
 
   let varianceX = 0;
   let varianceY = 0;
@@ -943,8 +1094,8 @@ function splitImpactComponent(component, count, width, scaleX, scaleY) {
   }
 
   return centers.map((center) => ({
-    x: center.x / scaleX,
-    y: center.y / scaleY,
+    x: (center.x + 0.5) / scaleX,
+    y: (center.y + 0.5) / scaleY,
     uncertaintyReason: "Centre estimé dans un groupe d’impacts fusionnés."
   }));
 }
