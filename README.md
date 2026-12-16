@@ -19,6 +19,10 @@ L’application est une PWA : pour l’installer, publier tous les fichiers du d
 
 L’hébergement ne reçoit que les fichiers de l’application. Les photos sont traitées dans le navigateur et ne sont pas envoyées ni mises en cache par le service worker. Les séries enregistrées restent dans le stockage local du navigateur de l’appareil et ne sont pas synchronisées entre le téléphone et le PC.
 
+## Contrôler l’analyse sur des cartons de référence
+
+La page `calibration.html` analyse un dossier de cartons dont le résultat est connu et compare l’application à ce résultat : « Juste », « Manqué » (impact non trouvé) ou « Faux » (score ou nombre d’impacts erroné). Le résultat attendu est inscrit dans le nom de chaque fichier, sur le modèle `discipline_attendu_libre.jpg` : `carabine_8.6_01555.jpg` pour un tir unique, `carabine_10.8ou10.9_3884.jpg` pour plusieurs scores possibles, `pistolet_10impacts_serie1.jpg` ou `carabine_5impacts-47_photo.jpg` pour un nombre d’impacts, éventuellement avec un total. Les images restent sur l’appareil. Avec le paramètre `?liste=<adresse d’un fichier texte listant les images>`, la page se lance sans clic, ce qui permet un contrôle automatique avant chaque publication.
+
 ## Utilisation
 
 1. Choisir « Pistolet » ou « Carabine » dans les boutons de la carte en haut pour les prochains cartons, puis importer une image (plusieurs fichiers peuvent être ajoutés ; chaque fichier représente un carton). Les cartons déjà importés gardent leur discipline. Si un carton a été importé avec la mauvaise discipline, la liste « Discipline de ce carton », sous le score, la corrige : le carton est alors recalibré et réanalysé, et les impacts déjà pointés sont remplacés.

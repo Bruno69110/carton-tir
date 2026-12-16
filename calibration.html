@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Contrôle sur cartons de référence</title>
+    <style>
+      :root { color-scheme: light; --ink: #202722; --muted: #6d786f; --line: #e1e6de; --ok: #2f7d3b; --ok-bg: #e8f4e6; --miss: #a06a12; --miss-bg: #fbf1dc; --bad: #a33b2b; --bad-bg: #fbe8e4; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: #f6f7f3; }
+      main { max-width: 1100px; margin: 0 auto; padding: 24px 18px 40px; }
+      h1 { margin: 0 0 6px; font-size: 22px; }
+      p { margin: 6px 0; color: var(--muted); }
+      code { padding: 1px 5px; border-radius: 4px; background: #eceee8; color: var(--ink); font-size: 12.5px; }
+      .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0; }
+      .button { display: inline-flex; align-items: center; min-height: 38px; padding: 0 14px; border: 1px solid #2f6b3a; border-radius: 8px; background: #2f6b3a; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+      .button input { display: none; }
+      #status { color: var(--muted); }
+      .summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+      .pill { padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+      .pill.ok, td.ok { color: var(--ok); background: var(--ok-bg); }
+      .pill.miss, td.miss { color: var(--miss); background: var(--miss-bg); }
+      .pill.bad, td.bad { color: var(--bad); background: var(--bad-bg); }
+      table { width: 100%; border-collapse: collapse; background: white; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+      th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+      th { background: #f0f2ec; font-size: 12px; color: var(--muted); font-weight: 600; }
+      td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+      td.note { color: var(--muted); font-size: 12px; max-width: 360px; }
+      details { margin-top: 22px; }
+      summary { cursor: pointer; font-weight: 600; }
+      iframe { position: absolute; width: 1024px; height: 768px; left: -10000px; top: 0; border: 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Contrôle sur cartons de référence</h1>
+      <p>Analyse chaque carton du dossier choisi avec le code de l’application, puis compare au résultat attendu inscrit dans le nom du fichier. Les images restent sur l’appareil.</p>
+      <div class="actions">
+        <label class="button">Choisir le dossier de référence
+          <input id="folder" type="file" accept="image/*" webkitdirectory multiple>
+        </label>
+        <label class="button">… ou des fichiers
+          <input id="files" type="file" accept="image/*" multiple>
+        </label>
+        <span id="status">Chargement de l’application…</span>
+      </div>
+      <div class="summary" id="summary"></div>
+      <table>
+        <thead>
+          <tr><th>Fichier</th><th>Attendu</th><th>Trouvé</th><th>Échelle</th><th>Résultat</th><th>Note d’analyse</th></tr>
+        </thead>
+        <tbody id="rows"><tr><td colspan="6">Aucun carton analysé.</td></tr></tbody>
+      </table>
+      <details>
+        <summary>Nommer les fichiers de référence</summary>
+        <p><code>discipline_attendu_libre.jpg</code>, où la discipline est <code>carabine</code> ou <code>pistolet</code> et l’attendu :</p>
+        <p>• un score décimal d’un tir unique : <code>carabine_8.6_01555.jpg</code> (virgule acceptée : <code>8,6</code>) ;</p>
+        <p>• plusieurs scores possibles : <code>carabine_10.8ou10.9_3884.jpg</code> ;</p>
+        <p>• un nombre d’impacts : <code>pistolet_10impacts_serie1.jpg</code> ;</p>
+        <p>• un nombre d’impacts et un total entier ou décimal : <code>carabine_5impacts-47_photo.jpg</code>, <code>carabine_5impacts-49.6_photo.jpg</code>.</p>
+        <p>Les fichiers dont le nom ne suit pas ce modèle sont ignorés.</p>
+      </details>
+    </main>
+    <iframe id="app-frame" src="index.html" title="Application (analyse)" aria-hidden="true" tabindex="-1"></iframe>
+    <script>
+      "use strict";
+
+      const DISCIPLINES = { carabine: "carabine-10m", pistolet: "pistolet-10m" };
+      const frame = document.getElementById("app-frame");
+      const rowsElement = document.getElementById("rows");
+      const statusElement = document.getElementById("status");
+      const summaryElement = document.getElementById("summary");
+      const appReady = new Promise((resolve) => {
+        frame.addEventListener("load", () => resolve(frame.contentWindow), { once: true });
+      });
+      appReady.then(() => { statusElement.textContent = "Prêt."; });
+
+      const formatScore = (value) => value.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+      // Lit le résultat attendu dans le nom du fichier ; null si le nom ne suit pas le modèle.
+      function parseExpectation(fileName) {
+        const parts = fileName.replace(/\.[^.]+$/, "").split("_");
+        const discipline = DISCIPLINES[(parts[0] || "").toLowerCase()];
+        if (!discipline || parts.length < 2) return null;
+        const spec = parts[1].toLowerCase().replace(/,/g, ".");
+        const impacts = spec.match(/^(\d+)impacts?(?:-(\d+(?:\.\d)?))?$/);
+        if (impacts) {
+          const total = impacts[2] === undefined ? null : Number(impacts[2]);
+          return {
+            discipline,
+            shots: Number(impacts[1]),
+            total,
+            totalIsDecimal: impacts[2] !== undefined && impacts[2].includes("."),
+            label: `${impacts[1]} impacts${total === null ? "" : ` · total ${impacts[2].replace(".", ",")}`}`
+          };
+        }
+        const scores = spec.split("ou").map(Number);
+        if (scores.length && scores.every((value) => Number.isFinite(value) && value >= 0 && value <= 10.9)) {
+          return { discipline, shots: 1, scores, label: scores.map(formatScore).join(" ou ") };
+        }
+        return null;
+      }
+
+      // Analyse un carton dans l’application (iframe) et le compare à l’attendu.
+      async function checkCarton(app, file, expectation) {
+        const [target] = await app.addImageFiles([file], { activate: false, disciplineId: expectation.discipline });
+        if (!target) return { status: "bad", found: "Image illisible", note: "" };
+        target.expectedShots = expectation.shots;
+        try {
+          await app.runTargetAnalysis(target);
+        } catch (error) {
+          return { status: "miss", found: "Analyse impossible", scale: "—", note: error.message };
+        } finally {
+          app.eval("state").targets = app.eval("state").targets.filter((item) => item !== target);
+          URL.revokeObjectURL(target.url);
+        }
+        const discipline = app.disciplineOf(target);
+        const dpi = (target.outerRadiusPx / discipline.outerRingRadiusMm) * 25.4;
+        const scores = app.scoresFor(target);
+        const decimals = scores.map((score) => score.decimal);
+        const integerTotal = scores.reduce((sum, score) => sum + score.integer, 0);
+        const decimalTotal = Math.round(decimals.reduce((sum, value) => sum + value, 0) * 10) / 10;
+        const result = {
+          scale: `${Math.round(dpi)} dpi`,
+          note: target.analysisNote || "",
+          found: scores.length === 1
+            ? formatScore(decimals[0])
+            : `${scores.length} impact(s) · ${integerTotal} (${formatScore(decimalTotal)})`
+        };
+        if (expectation.scores) {
+          if (scores.length === 0) return { ...result, status: "miss", found: "Aucun impact" };
+          result.status = scores.length === 1 && expectation.scores.some((value) => Math.abs(value - decimals[0]) < 0.05)
+            ? "ok" : "bad";
+          return result;
+        }
+        if (scores.length !== expectation.shots) return { ...result, status: scores.length < expectation.shots ? "miss" : "bad" };
+        if (expectation.total !== null) {
+          const total = expectation.totalIsDecimal ? decimalTotal : integerTotal;
+          result.status = Math.abs(total - expectation.total) < 0.05 ? "ok" : "bad";
+        } else {
+          result.status = "ok";
+        }
+        return result;
+      }
+
+      const STATUS_LABELS = { ok: "Juste", miss: "Manqué", bad: "Faux" };
+
+      async function runCheck(files) {
+        const app = await appReady;
+        const cartons = files
+          .map((file) => ({ file, expectation: parseExpectation(file.name) }))
+          .filter((item) => item.expectation)
+          .sort((a, b) => a.file.name.localeCompare(b.file.name, "fr"));
+        rowsElement.replaceChildren();
+        summaryElement.replaceChildren();
+        if (!cartons.length) {
+          statusElement.textContent = "Aucun fichier au nom reconnu (voir « Nommer les fichiers de référence »).";
+          return [];
+        }
+        const results = [];
+        for (const [index, { file, expectation }] of cartons.entries()) {
+          statusElement.textContent = `Analyse ${index + 1}/${cartons.length} : ${file.name}`;
+          const result = await checkCarton(app, file, expectation);
+          results.push({ name: file.name, expected: expectation.label, ...result });
+          const row = document.createElement("tr");
+          [file.name, expectation.label, result.found, result.scale || "—"].forEach((text, column) => {
+            const cell = document.createElement("td");
+            cell.textContent = text;
+            if (column > 0) cell.className = "num";
+            row.appendChild(cell);
+          });
+          const statusCell = document.createElement("td");
+          statusCell.className = result.status;
+          statusCell.textContent = STATUS_LABELS[result.status];
+          const noteCell = document.createElement("td");
+          noteCell.className = "note";
+          noteCell.textContent = result.note;
+          row.append(statusCell, noteCell);
+          rowsElement.appendChild(row);
+          console.log(`CALIB ${JSON.stringify(results[results.length - 1])}`);
+        }
+        const counts = { ok: 0, miss: 0, bad: 0 };
+        results.forEach((result) => { counts[result.status] += 1; });
+        Object.entries(counts).forEach(([status, count]) => {
+          const pill = document.createElement("span");
+          pill.className = `pill ${status}`;
+          pill.textContent = `${STATUS_LABELS[status]} : ${count}`;
+          summaryElement.appendChild(pill);
+        });
+        statusElement.textContent = `${results.length} carton(s) analysé(s). « Manqué » : impact non trouvé ; « Faux » : score ou nombre d’impacts erroné.`;
+        console.log(`CALIB-FIN ${JSON.stringify(counts)}`);
+        return results;
+      }
+
+      ["folder", "files"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", (event) => {
+          runCheck(Array.from(event.target.files || []));
+          event.target.value = "";
+        });
+      });
+
+      // Lancement sans clic (contrôle automatique) : ?liste=<adresse d’un fichier texte
+      // listant un nom d’image par ligne, relatif à cette liste>.
+      const listUrl = new URLSearchParams(location.search).get("liste");
+      if (listUrl) {
+        (async () => {
+          try {
+            const text = await (await fetch(listUrl)).text();
+            const names = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            const files = await Promise.all(names.map(async (name) => {
+              const blob = await (await fetch(new URL(name, new URL(listUrl, location.href)))).blob();
+              return new File([blob], name, { type: blob.type || "image/jpeg" });
+            }));
+            await runCheck(files);
+          } catch (error) {
+            console.log(`CALIB-FIN {"erreur":${JSON.stringify(error.message)}}`);
+          }
+        })();
+      }
+    </script>
+  </body>
+</html>
