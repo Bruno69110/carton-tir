@@ -432,6 +432,8 @@ function detectTargetGeometry(target, image) {
     const boxHeight = maxY - minY + 1;
     const circularity = tail / (boxWidth * boxHeight);
     if (touchesEdge || tail < minimumArea || boxWidth < 1 || boxHeight < 1) continue;
+    // Le disque noir n'occupe jamais presque toute l'image (image en négatif, fond sombre…).
+    if (boxWidth > width * 0.9 || boxHeight > height * 0.9) continue;
     if (boxWidth / boxHeight < 0.7 || boxWidth / boxHeight > 1.3 || circularity < 0.45) continue;
     if (!best || tail > best.area) {
       best = { area: tail, minX, minY, maxX, maxY };
@@ -453,12 +455,18 @@ function detectTargetGeometry(target, image) {
   // trop peu pour les dixièmes à la carabine. On recale le bord du disque noir
   // à pleine résolution quand c’est possible.
   const refined = refineBlackDisk(image, target.width, target.height, coarse) || coarse;
-  const centerX = refined.center.x;
-  const centerY = refined.center.y;
   const blackRadiusPx = refined.blackRadiusPx;
-  const radiusScaleY = refined.radiusScaleY || 1;
   const discipline = disciplineOf(target);
-  const outerRadiusPx = blackRadiusPx * (discipline.outerRingRadiusMm / blackAreaRadiusMm(discipline));
+  // Référence finale : les anneaux imprimés, quand ils sont assez visibles.
+  const rings = refined === coarse
+    ? null
+    : refineWithRingLines(image, target.width, target.height, discipline, refined);
+  const centerX = rings ? rings.center.x : refined.center.x;
+  const centerY = rings ? rings.center.y : refined.center.y;
+  const radiusScaleY = rings ? rings.radiusScaleY : refined.radiusScaleY || 1;
+  const outerRadiusPx = rings
+    ? rings.pxPerMm * discipline.outerRingRadiusMm
+    : blackRadiusPx * (discipline.outerRingRadiusMm / blackAreaRadiusMm(discipline));
   const halfSide = outerRadiusPx * 1.08;
   const left = Math.max(0, centerX - halfSide);
   const top = Math.max(0, centerY - halfSide * radiusScaleY);
@@ -470,6 +478,7 @@ function detectTargetGeometry(target, image) {
     blackRadiusPx,
     outerRadiusPx,
     radiusScaleY,
+    ringCount: rings ? rings.ringCount : 0,
     crop: { x: left, y: top, width: right - left, height: bottom - top }
   };
 }
@@ -621,6 +630,200 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
     radiusScaleY
   };
 }
+
+const RING_FIT_MAX_SIDE_PX = 2400;
+const RING_FIT_RAYS = 720;
+const RING_FIT_AXIS_GAP_DEG = 8;
+const RING_FIT_MAX_SCALE_GAP = 0.03;
+
+// Résout un système linéaire carré par élimination de Gauss (pivot partiel).
+function solveLinearSystem(matrix, vector) {
+  const n = vector.length;
+  const m = matrix.map((row, index) => [...row, vector[index]]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row += 1) if (Math.abs(m[row][col]) > Math.abs(m[pivot][col])) pivot = row;
+    [m[col], m[pivot]] = [m[pivot], m[col]];
+    if (Math.abs(m[col][col]) < 1e-12) return null;
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue;
+      const factor = m[row][col] / m[col][col];
+      for (let k = col; k <= n; k += 1) m[row][k] -= factor * m[col][k];
+    }
+  }
+  return m.map((row, index) => row[n] / row[index]);
+}
+
+// Recale le centre, l’étirement vertical et l’échelle sur les anneaux imprimés.
+// Le règlement compte les points d’après ces anneaux ; le disque noir peut être
+// imprimé légèrement décalé (quelques centièmes de millimètre), ce qui suffit à
+// changer un dixième à la carabine. Chaque anneau est repéré le long de rayons
+// (ligne claire dans le noir, sombre sur le papier) ; les rayons qui croisent un
+// trou ou un chiffre sont écartés par un ajustement robuste.
+function refineWithRingLines(image, imageWidth, imageHeight, discipline, disk) {
+  const stretch = disk.radiusScaleY || 1;
+  const blackRadiusMm = blackAreaRadiusMm(discipline);
+  const pxPerMm = disk.blackRadiusPx / blackRadiusMm;
+  const half = discipline.outerRingRadiusMm * pxPerMm * 1.06;
+  const sourceX = Math.max(0, Math.floor(disk.center.x - half));
+  const sourceY = Math.max(0, Math.floor(disk.center.y - half * stretch));
+  const sourceWidth = Math.min(imageWidth, Math.ceil(disk.center.x + half)) - sourceX;
+  const sourceHeight = Math.min(imageHeight, Math.ceil(disk.center.y + half * stretch)) - sourceY;
+  if (sourceWidth < 40 || sourceHeight < 40) return null;
+  const scale = Math.min(1, RING_FIT_MAX_SIDE_PX / Math.max(sourceWidth, sourceHeight));
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const luminanceAt = (x, y) => {
+    const offset = (y * width + x) * 4;
+    return 0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2];
+  };
+  const sample = (x, y) => {
+    if (x < 0 || y < 0 || x >= width - 1 || y >= height - 1) return null;
+    const left = Math.floor(x);
+    const top = Math.floor(y);
+    const fx = x - left;
+    const fy = y - top;
+    return (luminanceAt(left, top) * (1 - fx) + luminanceAt(left + 1, top) * fx) * (1 - fy)
+      + (luminanceAt(left, top + 1) * (1 - fx) + luminanceAt(left + 1, top + 1) * fx) * fy;
+  };
+
+  // Coordonnées du canevas : centres de pixels sur les entiers.
+  const centerX = (disk.center.x - sourceX) * scale - 0.5;
+  const centerY = (disk.center.y - sourceY) * scale - 0.5;
+  const mmToPx = pxPerMm * scale;
+  const rings = [];
+  for (let ring = 1; ring <= 10; ring += 1) {
+    if (ring === discipline.blackOuterRing) continue;
+    const radiusMm = ringRadiusMm(discipline, ring);
+    if (radiusMm < discipline.ringWidthMm * 0.5) continue;
+    rings.push({ ring, radiusMm, insideBlack: radiusMm < blackRadiusMm });
+  }
+  const searchHalfWidth = discipline.ringWidthMm * 0.3 * mmToPx;
+  const step = 0.25;
+
+  const points = [];
+  for (let ray = 0; ray < RING_FIT_RAYS; ray += 1) {
+    const degrees = (ray / RING_FIT_RAYS) * 360;
+    const fromAxis = degrees % 90;
+    if (fromAxis < RING_FIT_AXIS_GAP_DEG || fromAxis > 90 - RING_FIT_AXIS_GAP_DEG) continue;
+    const angle = (degrees * Math.PI) / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle) * stretch;
+    rings.forEach((ringInfo, ringIndex) => {
+      const predicted = ringInfo.radiusMm * mmToPx;
+      const sign = ringInfo.insideBlack ? 1 : -1;
+      const values = [];
+      for (let r = predicted - searchHalfWidth; r <= predicted + searchHalfWidth; r += step) {
+        const value = sample(centerX + cos * r, centerY + sin * r);
+        if (value === null) return;
+        values.push(sign * value);
+      }
+      let best = 1;
+      for (let index = 1; index < values.length - 1; index += 1) if (values[index] > values[best]) best = index;
+      if (best <= 1 || best >= values.length - 2) return;
+      const sorted = values.slice().sort((a, b) => a - b);
+      const background = sorted[Math.floor(sorted.length / 2)];
+      if (values[best] - background < 20) return;
+      const left = values[best - 1];
+      const right = values[best + 1];
+      const curvature = left - 2 * values[best] + right;
+      const offset = curvature < 0 ? 0.5 * (left - right) / curvature : 0;
+      const r = predicted - searchHalfWidth + (best + offset) * step;
+      points.push({ x: centerX + cos * r, y: centerY + sin * r, ringIndex });
+    });
+  }
+
+  // Modèle : (x − cx)² + (y − cy)² / s² = R_k² pour chaque anneau k, linéarisé en
+  // −x² = c1·x + B·y² + c3·y + e_k, avec B = 1/s², c1 = −2cx, c3 = −2B·cy.
+  const fit = (selected) => {
+    const ringIds = [...new Set(selected.map((point) => point.ringIndex))];
+    if (ringIds.length < 3) return null;
+    const size = 3 + ringIds.length;
+    const normal = Array.from({ length: size }, () => new Array(size).fill(0));
+    const rhs = new Array(size).fill(0);
+    selected.forEach(({ x, y, ringIndex }) => {
+      const row = new Array(size).fill(0);
+      row[0] = x;
+      row[1] = y * y;
+      row[2] = y;
+      row[3 + ringIds.indexOf(ringIndex)] = 1;
+      const target = -x * x;
+      for (let i = 0; i < size; i += 1) {
+        if (!row[i]) continue;
+        rhs[i] += row[i] * target;
+        for (let j = 0; j < size; j += 1) normal[i][j] += row[i] * row[j];
+      }
+    });
+    const solution = solveLinearSystem(normal, rhs);
+    if (!solution || !(solution[1] > 0)) return null;
+    const cx = -solution[0] / 2;
+    const cy = -solution[2] / (2 * solution[1]);
+    const s = 1 / Math.sqrt(solution[1]);
+    const radii = new Map();
+    ringIds.forEach((ringIndex, index) => {
+      const r2 = cx * cx + solution[1] * cy * cy - solution[3 + index];
+      if (r2 > 0) radii.set(ringIndex, Math.sqrt(r2));
+    });
+    return { cx, cy, s, radii };
+  };
+  const residualOf = (model, { x, y, ringIndex }) => {
+    const radius = model.radii.get(ringIndex);
+    return radius ? Math.abs(Math.hypot(x - model.cx, (y - model.cy) / model.s) - radius) : Infinity;
+  };
+
+  let model = fit(points);
+  if (!model) return null;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const residuals = points.map((point) => residualOf(model, point)).sort((a, b) => a - b);
+    const spread = residuals[Math.floor(residuals.length / 2)] * 1.4826;
+    const kept = points.filter((point) => residualOf(model, point) <= Math.max(0.75, 3 * spread));
+    const next = fit(kept);
+    if (!next) return null;
+    model = next;
+  }
+  const finalResiduals = points.map((point) => residualOf(model, point));
+  const usedPoints = finalResiduals.filter((value) => value <= 1.5).length;
+  const raysPerRing = (RING_FIT_RAYS * (90 - 2 * RING_FIT_AXIS_GAP_DEG)) / 90;
+  if (usedPoints < raysPerRing * 2) return null;
+  if (Math.abs(model.s / stretch - 1) > 0.02) return null;
+
+  // Échelle : régression des rayons mesurés sur les rayons nominaux. L’ordonnée à
+  // l’origine absorbe l’épaisseur des lignes imprimées.
+  const measured = [...model.radii.entries()].map(([ringIndex, radius]) => ({
+    nominal: rings[ringIndex].radiusMm,
+    radius
+  }));
+  if (measured.length < 3) return null;
+  const meanNominal = measured.reduce((sum, item) => sum + item.nominal, 0) / measured.length;
+  const meanRadius = measured.reduce((sum, item) => sum + item.radius, 0) / measured.length;
+  let covariance = 0;
+  let variance = 0;
+  measured.forEach(({ nominal, radius }) => {
+    covariance += (nominal - meanNominal) * (radius - meanRadius);
+    variance += (nominal - meanNominal) ** 2;
+  });
+  const ringPxPerMm = covariance / variance;
+  if (!(ringPxPerMm > 0) || Math.abs(ringPxPerMm / mmToPx - 1) > RING_FIT_MAX_SCALE_GAP) return null;
+
+  const rms = Math.sqrt(finalResiduals.filter((value) => value <= 1.5)
+    .reduce((sum, value) => sum + value * value, 0) / usedPoints);
+  return {
+    center: { x: sourceX + (model.cx + 0.5) / scale, y: sourceY + (model.cy + 0.5) / scale },
+    radiusScaleY: model.s,
+    pxPerMm: ringPxPerMm / scale,
+    ringCount: measured.length,
+    pointCount: usedPoints,
+    rmsPx: rms / scale
+  };
+}
+
 
 async function detectTargetCrop(target) {
   const image = await loadTargetImage(target);
@@ -1181,12 +1384,15 @@ async function runTargetAnalysis(target) {
     const mergedWarning = detections.mergedCount === 1
       ? " 1 zone étendue a été séparée approximativement en plusieurs impacts."
       : ` ${detections.mergedCount} zones étendues ont été séparées approximativement en plusieurs impacts.`;
+    const calibrationLabel = geometry.ringCount
+      ? ` Cible calée sur ${geometry.ringCount} anneaux imprimés.`
+      : " Cible calée sur le disque noir (anneaux peu lisibles).";
     const countLabel = shots === expected
       ? `${shots}/${expected} plombs repérés.`
       : `${shots}/${expected} plombs repérés : ajoutez manuellement ${expected - shots === 1 ? "le tir manquant" : `les ${expected - shots} tirs manquants`}.`;
     target.analysisNote = shots === 0
-      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. ${expected === 1 ? "Ajoutez le tir manuellement." : `Ajoutez les ${expected} tirs manuellement.`}${ignoredWarning}`
-      : `${countLabel} (${zones} zones contrastées analysées.)${detections.mergedCount > 0 ? mergedWarning : ""}${surplusWarning}${ignoredWarning} Vérifiez les marqueurs avant d’enregistrer.`;
+      ? `Cible calibrée, mais aucun impact plausible n’a été retenu. ${expected === 1 ? "Ajoutez le tir manuellement." : `Ajoutez les ${expected} tirs manuellement.`}${ignoredWarning}${calibrationLabel}`
+      : `${countLabel} (${zones} zones contrastées analysées.)${detections.mergedCount > 0 ? mergedWarning : ""}${surplusWarning}${ignoredWarning} Vérifiez les marqueurs avant d’enregistrer.${calibrationLabel}`;
     return shots === 0
       ? "Aucun impact plausible détecté ; ajoutez-les manuellement."
       : shots === expected
