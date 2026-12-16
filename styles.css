@@ -182,6 +182,8 @@ select {
 .image-zoom-controls { position: absolute; right: 8px; bottom: 8px; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid rgba(32,39,34,.16); border-radius: 9px; background: rgba(255,255,255,.94); box-shadow: 0 2px 8px rgba(20,30,22,.16); }
 .zoom-button, .zoom-level { min-width: 38px; height: 38px; padding: 0 8px; border: 1px solid #e4e9e1; border-radius: 6px; background: white; color: #344239; font-size: 18px; font-weight: 700; }
 .zoom-level { min-width: 58px; font-size: 11px; }
+.negative-toggle[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-pale); color: var(--ink); }
+.image-stage img.is-negative { filter: invert(1); }
 .zoom-button:disabled, .zoom-level:disabled { opacity: .48; }
 .target-overlay.mode-center, .target-overlay.mode-radius, .target-overlay.mode-shots { cursor: none; }
 .target-overlay circle, .target-overlay line { vector-effect: non-scaling-stroke; }

@@ -61,6 +61,15 @@ const MIN_IMAGE_ZOOM = 1;
 const MAX_IMAGE_ZOOM = 4;
 const IMAGE_ZOOM_STEP = 0.5;
 const SAVED_SERIES_KEY = "carton.saved-series.v1";
+const NEGATIVE_VIEW_KEY = "carton.negative-view.v1";
+
+function loadNegativeView() {
+  try {
+    return window.localStorage.getItem(NEGATIVE_VIEW_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 const state = {
   targets: [],
@@ -82,6 +91,7 @@ const state = {
   savedSeriesLoadError: null,
   watch: null,
   selectedDiscipline: DEFAULT_DISCIPLINE,
+  negativeView: loadNegativeView(),
   defaultShotsPerCarton: {
     "pistolet-10m": loadDefaultShotsPerCarton("pistolet-10m"),
     "carabine-10m": loadDefaultShotsPerCarton("carabine-10m")
@@ -175,6 +185,7 @@ const elements = {
   image: document.getElementById("target-image"),
   overlay: document.getElementById("target-overlay"),
   zoomControls: document.getElementById("image-zoom-controls"),
+  negativeToggle: document.getElementById("negative-toggle"),
   zoomOut: document.getElementById("zoom-out"),
   zoomIn: document.getElementById("zoom-in"),
   zoomReset: document.getElementById("zoom-reset"),
@@ -343,6 +354,33 @@ function detectTargetGeometry(target, image) {
   const pixelCount = width * height;
   const visited = new Uint8Array(pixelCount);
   const queue = new Int32Array(pixelCount);
+  // Masque des pixels sombres, puis fermeture morphologique 3 × 3 : les anneaux fins
+  // imprimés en clair dans le disque noir ne doivent pas le découper en anneaux séparés.
+  const rawDark = new Uint8Array(pixelCount);
+  for (let index = 0; index < pixelCount; index += 1) {
+    const offset = index * 4;
+    rawDark[index] = (pixels[offset] + pixels[offset + 1] + pixels[offset + 2]) / 3 <= 100 ? 1 : 0;
+  }
+  const neighbourhood3x3 = (source, wantAny) => {
+    const result = new Uint8Array(pixelCount);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        let value = wantAny ? 0 : 1;
+        for (let dy = -1; dy <= 1 && value === (wantAny ? 0 : 1); dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const nx = x + dx;
+            const ny = y + dy;
+            const inside = nx >= 0 && ny >= 0 && nx < width && ny < height ? source[ny * width + nx] : 0;
+            if (wantAny && inside) { value = 1; break; }
+            if (!wantAny && !inside) { value = 0; break; }
+          }
+        }
+        result[y * width + x] = value;
+      }
+    }
+    return result;
+  };
+  const darkMask = neighbourhood3x3(neighbourhood3x3(rawDark, true), false);
   // 0,4 % de l’image : le noir d’une cible carabine (Ø 30,5 mm) sur une page A4 entière
   // n’en occupe que 1,2 %. La plus grande zone ronde l’emporte de toute façon.
   const minimumArea = pixelCount * 0.004;
@@ -351,9 +389,7 @@ function detectTargetGeometry(target, image) {
   for (let start = 0; start < pixelCount; start += 1) {
     if (visited[start]) continue;
     visited[start] = 1;
-    const startOffset = start * 4;
-    const startBrightness = (pixels[startOffset] + pixels[startOffset + 1] + pixels[startOffset + 2]) / 3;
-    if (startBrightness > 100) continue;
+    if (!darkMask[start]) continue;
 
     let head = 0;
     let tail = 0;
@@ -385,9 +421,7 @@ function detectTargetGeometry(target, image) {
       neighbours.forEach((neighbour) => {
         if (neighbour < 0 || visited[neighbour]) return;
         visited[neighbour] = 1;
-        const offset = neighbour * 4;
-        const brightness = (pixels[offset] + pixels[offset + 1] + pixels[offset + 2]) / 3;
-        if (brightness <= 100) {
+        if (darkMask[neighbour]) {
           queue[tail] = neighbour;
           tail += 1;
         }
@@ -2208,6 +2242,10 @@ function renderImageZoom(target) {
   elements.image.style.transform = transform;
   elements.overlay.style.transform = transform;
   elements.zoomControls.hidden = !target;
+  // Affichage seulement : l’analyse lit toujours l’image d’origine.
+  elements.image.classList.toggle("is-negative", state.negativeView);
+  elements.negativeToggle.setAttribute("aria-pressed", String(state.negativeView));
+  elements.negativeToggle.disabled = !target;
   elements.zoomReset.textContent = `${Math.round(zoom * 100)} %`;
   elements.zoomOut.disabled = !target || zoom <= MIN_IMAGE_ZOOM;
   elements.zoomIn.disabled = !target || zoom >= MAX_IMAGE_ZOOM;
@@ -2988,6 +3026,16 @@ elements.cartonNumber.addEventListener("input", () => {
   const option = Array.from(elements.targetSelect.options)
     .find((item) => item.value === String(target.id));
   if (option) option.textContent = `${state.targets.indexOf(target) + 1}. ${targetDisplayName(target)}`;
+});
+
+elements.negativeToggle.addEventListener("click", () => {
+  state.negativeView = !state.negativeView;
+  try {
+    window.localStorage.setItem(NEGATIVE_VIEW_KEY, state.negativeView ? "1" : "0");
+  } catch {
+    // Préférence non mémorisée (stockage indisponible) : sans conséquence.
+  }
+  renderImageZoom(activeTarget());
 });
 
 elements.zoomOut.addEventListener("click", () => changeImageZoom(-IMAGE_ZOOM_STEP));

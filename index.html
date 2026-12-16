@@ -10,7 +10,7 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <title>Carton — Tir 10 m</title>
     <link rel="stylesheet" href="styles.css">
-    <script src="app.js?v=14" defer></script>
+    <script src="app.js?v=15" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -78,6 +78,7 @@
               <img id="target-image" alt="Carton de tir sélectionné" hidden>
               <svg id="target-overlay" class="target-overlay" aria-label="Zone de pointage" hidden></svg>
               <div class="image-zoom-controls" id="image-zoom-controls" role="group" aria-label="Zoom de la photo" hidden>
+                <button class="zoom-level negative-toggle" id="negative-toggle" type="button" aria-pressed="false" title="Afficher l’image en négatif pour mieux voir les trous (l’analyse n’est pas modifiée)">Négatif</button>
                 <button class="zoom-button" id="zoom-out" type="button" aria-label="Dézoomer" title="Dézoomer">−</button>
                 <button class="zoom-level" id="zoom-reset" type="button" aria-label="Réinitialiser le zoom" title="Réinitialiser le zoom">100 %</button>
                 <button class="zoom-button" id="zoom-in" type="button" aria-label="Zoomer" title="Zoomer">+</button>
