@@ -287,6 +287,13 @@ function radiusScaleYOf(target) {
 
 // Distance au centre, ramenée à l’échelle horizontale (celle de outerRadiusPx).
 function targetDistancePx(target, point) {
+  const toMm = target.projection && target.projection.toMm;
+  if (toMm) {
+    // Calage projectif (photo de biais) : distance réelle sur le carton, en mm,
+    // reconvertie à l’échelle de outerRadiusPx.
+    const mm = applyHomography(toMm, point.x, point.y);
+    return Math.hypot(mm.x, mm.y) * (target.outerRadiusPx / disciplineOf(target).outerRingRadiusMm);
+  }
   return Math.hypot(point.x - target.center.x, (point.y - target.center.y) / radiusScaleYOf(target));
 }
 
@@ -463,7 +470,7 @@ function detectTargetGeometry(target, image) {
   // Référence finale : les anneaux imprimés, quand ils sont assez visibles.
   const rings = refined === coarse
     ? null
-    : refineWithRingLines(image, target.width, target.height, discipline, refined);
+    : fitTargetProjection(image, target.width, target.height, discipline, refined);
   const centerX = rings ? rings.center.x : refined.center.x;
   const centerY = rings ? rings.center.y : refined.center.y;
   const radiusScaleY = rings ? rings.radiusScaleY : refined.radiusScaleY || 1;
@@ -482,6 +489,7 @@ function detectTargetGeometry(target, image) {
     outerRadiusPx,
     radiusScaleY,
     ringCount: rings ? rings.ringCount : 0,
+    projection: rings ? { toMm: rings.toMm, rmsMm: rings.rmsMm } : null,
     crop: { x: left, y: top, width: right - left, height: bottom - top }
   };
 }
@@ -637,7 +645,38 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
 const RING_FIT_MAX_SIDE_PX = 2400;
 const RING_FIT_RAYS = 720;
 const RING_FIT_AXIS_GAP_DEG = 8;
-const RING_FIT_MAX_SCALE_GAP = 0.03;
+const RING_FIT_MAX_RMS_MM = 0.12;
+
+// Homographies 3 × 3 (tableaux de 9 nombres, ligne par ligne).
+function applyHomography(h, x, y) {
+  const w = h[6] * x + h[7] * y + h[8];
+  return { x: (h[0] * x + h[1] * y + h[2]) / w, y: (h[3] * x + h[4] * y + h[5]) / w };
+}
+
+function multiplyHomography(a, b) {
+  const result = new Array(9).fill(0);
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      for (let k = 0; k < 3; k += 1) result[row * 3 + col] += a[row * 3 + k] * b[k * 3 + col];
+    }
+  }
+  return result;
+}
+
+function invertHomography(h) {
+  const [a, b, c, d, e, f, g, i, j] = h;
+  const det = a * (e * j - f * i) - b * (d * j - f * g) + c * (d * i - e * g);
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return null;
+  return [
+    (e * j - f * i) / det, (c * i - b * j) / det, (b * f - c * e) / det,
+    (f * g - d * j) / det, (a * j - c * g) / det, (c * d - a * f) / det,
+    (d * i - e * g) / det, (b * g - a * i) / det, (a * e - b * d) / det
+  ];
+}
+
+function normalizeHomography(h) {
+  return h.map((value) => value / h[8]);
+}
 
 // Résout un système linéaire carré par élimination de Gauss (pivot partiel).
 function solveLinearSystem(matrix, vector) {
@@ -647,7 +686,7 @@ function solveLinearSystem(matrix, vector) {
     let pivot = col;
     for (let row = col + 1; row < n; row += 1) if (Math.abs(m[row][col]) > Math.abs(m[pivot][col])) pivot = row;
     [m[col], m[pivot]] = [m[pivot], m[col]];
-    if (Math.abs(m[col][col]) < 1e-12) return null;
+    if (Math.abs(m[col][col]) < 1e-15) return null;
     for (let row = 0; row < n; row += 1) {
       if (row === col) continue;
       const factor = m[row][col] / m[col][col];
@@ -657,17 +696,18 @@ function solveLinearSystem(matrix, vector) {
   return m.map((row, index) => row[n] / row[index]);
 }
 
-// Recale le centre, l’étirement vertical et l’échelle sur les anneaux imprimés.
-// Le règlement compte les points d’après ces anneaux ; le disque noir peut être
-// imprimé légèrement décalé (quelques centièmes de millimètre), ce qui suffit à
-// changer un dixième à la carabine. Chaque anneau est repéré le long de rayons
-// (ligne claire dans le noir, sombre sur le papier) ; les rayons qui croisent un
-// trou ou un chiffre sont écartés par un ajustement robuste.
-function refineWithRingLines(image, imageWidth, imageHeight, discipline, disk) {
+// Cale le carton par une homographie (image → millimètres du carton, centre en 0,0)
+// ajustée sur les anneaux imprimés. Elle décrit exactement un carton plan vu sous un
+// angle quelconque (photo prise de biais) et, comme cas particulier, l’étirement d’un
+// scanner à défilement. Les anneaux sont cherchés le long de rayons tracés dans le
+// repère du carton puis reportés sur l’image ; l’ajustement (Levenberg-Marquardt,
+// pondération robuste) écarte les rayons qui croisent un trou ou un chiffre. Le
+// règlement compte les points d’après ces anneaux.
+function fitTargetProjection(image, imageWidth, imageHeight, discipline, disk) {
   const stretch = disk.radiusScaleY || 1;
   const blackRadiusMm = blackAreaRadiusMm(discipline);
   const pxPerMm = disk.blackRadiusPx / blackRadiusMm;
-  const half = discipline.outerRingRadiusMm * pxPerMm * 1.06;
+  const half = discipline.outerRingRadiusMm * pxPerMm * 1.12;
   const sourceX = Math.max(0, Math.floor(disk.center.x - half));
   const sourceY = Math.max(0, Math.floor(disk.center.y - half * stretch));
   const sourceWidth = Math.min(imageWidth, Math.ceil(disk.center.x + half)) - sourceX;
@@ -683,149 +723,199 @@ function refineWithRingLines(image, imageWidth, imageHeight, discipline, disk) {
   if (!context) return null;
   context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
   const pixels = context.getImageData(0, 0, width, height).data;
-  const luminanceAt = (x, y) => {
-    const offset = (y * width + x) * 4;
-    return 0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2];
-  };
+  const luminance = new Float32Array(width * height);
+  for (let index = 0; index < luminance.length; index += 1) {
+    const offset = index * 4;
+    luminance[index] = 0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2];
+  }
   const sample = (x, y) => {
-    if (x < 0 || y < 0 || x >= width - 1 || y >= height - 1) return null;
+    if (!(x >= 0 && y >= 0 && x < width - 1 && y < height - 1)) return null;
     const left = Math.floor(x);
     const top = Math.floor(y);
     const fx = x - left;
     const fy = y - top;
-    return (luminanceAt(left, top) * (1 - fx) + luminanceAt(left + 1, top) * fx) * (1 - fy)
-      + (luminanceAt(left, top + 1) * (1 - fx) + luminanceAt(left + 1, top + 1) * fx) * fy;
+    const i = top * width + left;
+    return (luminance[i] * (1 - fx) + luminance[i + 1] * fx) * (1 - fy)
+      + (luminance[i + width] * (1 - fx) + luminance[i + width + 1] * fx) * fy;
   };
 
-  // Coordonnées du canevas : centres de pixels sur les entiers.
-  const centerX = (disk.center.x - sourceX) * scale - 0.5;
-  const centerY = (disk.center.y - sourceY) * scale - 0.5;
-  const mmToPx = pxPerMm * scale;
+  // Coordonnées de travail normalisées (centre approché en 0, rayon de l’anneau 1 ≈ 1)
+  // pour un ajustement bien conditionné. Canevas : centres de pixels sur les entiers.
+  const pxPerMmCanvas = pxPerMm * scale;
+  const originX = (disk.center.x - sourceX) * scale - 0.5;
+  const originY = (disk.center.y - sourceY) * scale - 0.5;
+  const unit = discipline.outerRingRadiusMm * pxPerMmCanvas;
+  const toWork = [1 / unit, 0, -originX / unit, 0, 1 / unit, -originY / unit, 0, 0, 1];
+  const fromWork = invertHomography(toWork);
+  // Modèle initial (disque noir) : travail → millimètres.
+  let model = [
+    discipline.outerRingRadiusMm, 0, 0,
+    0, discipline.outerRingRadiusMm / stretch, 0,
+    0, 0, 1
+  ];
+
   const rings = [];
   for (let ring = 1; ring <= 10; ring += 1) {
     if (ring === discipline.blackOuterRing) continue;
     const radiusMm = ringRadiusMm(discipline, ring);
     if (radiusMm < discipline.ringWidthMm * 0.5) continue;
-    rings.push({ ring, radiusMm, insideBlack: radiusMm < blackRadiusMm });
-  }
-  const searchHalfWidth = discipline.ringWidthMm * 0.3 * mmToPx;
-  const step = 0.25;
-
-  const points = [];
-  for (let ray = 0; ray < RING_FIT_RAYS; ray += 1) {
-    const degrees = (ray / RING_FIT_RAYS) * 360;
-    const fromAxis = degrees % 90;
-    if (fromAxis < RING_FIT_AXIS_GAP_DEG || fromAxis > 90 - RING_FIT_AXIS_GAP_DEG) continue;
-    const angle = (degrees * Math.PI) / 180;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle) * stretch;
-    rings.forEach((ringInfo, ringIndex) => {
-      const predicted = ringInfo.radiusMm * mmToPx;
-      const sign = ringInfo.insideBlack ? 1 : -1;
-      const values = [];
-      for (let r = predicted - searchHalfWidth; r <= predicted + searchHalfWidth; r += step) {
-        const value = sample(centerX + cos * r, centerY + sin * r);
-        if (value === null) return;
-        values.push(sign * value);
-      }
-      let best = 1;
-      for (let index = 1; index < values.length - 1; index += 1) if (values[index] > values[best]) best = index;
-      if (best <= 1 || best >= values.length - 2) return;
-      const sorted = values.slice().sort((a, b) => a - b);
-      const background = sorted[Math.floor(sorted.length / 2)];
-      if (values[best] - background < 20) return;
-      const left = values[best - 1];
-      const right = values[best + 1];
-      const curvature = left - 2 * values[best] + right;
-      const offset = curvature < 0 ? 0.5 * (left - right) / curvature : 0;
-      const r = predicted - searchHalfWidth + (best + offset) * step;
-      points.push({ x: centerX + cos * r, y: centerY + sin * r, ringIndex });
-    });
+    rings.push({ radiusMm, insideBlack: radiusMm < blackRadiusMm });
   }
 
-  // Modèle : (x − cx)² + (y − cy)² / s² = R_k² pour chaque anneau k, linéarisé en
-  // −x² = c1·x + B·y² + c3·y + e_k, avec B = 1/s², c1 = −2cx, c3 = −2B·cy.
-  const fit = (selected) => {
-    const ringIds = [...new Set(selected.map((point) => point.ringIndex))];
-    if (ringIds.length < 3) return null;
-    const size = 3 + ringIds.length;
-    const normal = Array.from({ length: size }, () => new Array(size).fill(0));
-    const rhs = new Array(size).fill(0);
-    selected.forEach(({ x, y, ringIndex }) => {
-      const row = new Array(size).fill(0);
-      row[0] = x;
-      row[1] = y * y;
-      row[2] = y;
-      row[3 + ringIds.indexOf(ringIndex)] = 1;
-      const target = -x * x;
-      for (let i = 0; i < size; i += 1) {
-        if (!row[i]) continue;
-        rhs[i] += row[i] * target;
-        for (let j = 0; j < size; j += 1) normal[i][j] += row[i] * row[j];
-      }
-    });
-    const solution = solveLinearSystem(normal, rhs);
-    if (!solution || !(solution[1] > 0)) return null;
-    const cx = -solution[0] / 2;
-    const cy = -solution[2] / (2 * solution[1]);
-    const s = 1 / Math.sqrt(solution[1]);
-    const radii = new Map();
-    ringIds.forEach((ringIndex, index) => {
-      const r2 = cx * cx + solution[1] * cy * cy - solution[3 + index];
-      if (r2 > 0) radii.set(ringIndex, Math.sqrt(r2));
-    });
-    return { cx, cy, s, radii };
-  };
-  const residualOf = (model, { x, y, ringIndex }) => {
-    const radius = model.radii.get(ringIndex);
-    return radius ? Math.abs(Math.hypot(x - model.cx, (y - model.cy) / model.s) - radius) : Infinity;
+  const detect = (windowFraction) => {
+    const inverse = invertHomography(model);
+    if (!inverse) return [];
+    const toCanvas = multiplyHomography(fromWork, inverse);
+    const halfWindow = discipline.ringWidthMm * windowFraction;
+    const contrastWindow = Math.max(halfWindow, discipline.ringWidthMm * 0.3);
+    const stepMm = 0.25 / pxPerMmCanvas;
+    const points = [];
+    for (let ray = 0; ray < RING_FIT_RAYS; ray += 1) {
+      const degrees = (ray / RING_FIT_RAYS) * 360;
+      const fromAxis = degrees % 90;
+      if (fromAxis < RING_FIT_AXIS_GAP_DEG || fromAxis > 90 - RING_FIT_AXIS_GAP_DEG) continue;
+      const cos = Math.cos((degrees * Math.PI) / 180);
+      const sin = Math.sin((degrees * Math.PI) / 180);
+      rings.forEach((ringInfo, ringIndex) => {
+        const sign = ringInfo.insideBlack ? 1 : -1;
+        // Le contraste est jugé sur une fenêtre fixe assez large (une ligne floue déborde
+        // de la fenêtre de recherche) ; le sommet n’est cherché que dans la fenêtre étroite.
+        const values = [];
+        const firstR = ringInfo.radiusMm - contrastWindow;
+        for (let r = firstR; r <= ringInfo.radiusMm + contrastWindow; r += stepMm) {
+          const point = applyHomography(toCanvas, r * cos, r * sin);
+          const value = sample(point.x, point.y);
+          if (value === null) return;
+          values.push(sign * value);
+        }
+        const lowIndex = Math.max(1, Math.ceil((ringInfo.radiusMm - halfWindow - firstR) / stepMm));
+        const highIndex = Math.min(values.length - 2, Math.floor((ringInfo.radiusMm + halfWindow - firstR) / stepMm));
+        let best = lowIndex;
+        for (let index = lowIndex; index <= highIndex; index += 1) if (values[index] > values[best]) best = index;
+        if (best <= lowIndex || best >= highIndex) return;
+        const sorted = values.slice().sort((a, b) => a - b);
+        if (values[best] - sorted[Math.floor(sorted.length / 2)] < 15) return;
+        const left = values[best - 1];
+        const right = values[best + 1];
+        const curvature = left - 2 * values[best] + right;
+        const offset = curvature < 0 ? 0.5 * (left - right) / curvature : 0;
+        const r = firstR + (best + offset) * stepMm;
+        const canvasPoint = applyHomography(toCanvas, r * cos, r * sin);
+        const workPoint = applyHomography(toWork, canvasPoint.x, canvasPoint.y);
+        points.push({ x: workPoint.x, y: workPoint.y, radiusMm: ringInfo.radiusMm, ringIndex });
+      });
+    }
+    return points;
   };
 
-  let model = fit(points);
-  if (!model) return null;
-  for (let pass = 0; pass < 2; pass += 1) {
-    const residuals = points.map((point) => residualOf(model, point)).sort((a, b) => a - b);
-    const spread = residuals[Math.floor(residuals.length / 2)] * 1.4826;
-    const kept = points.filter((point) => residualOf(model, point) <= Math.max(0.75, 3 * spread));
-    const next = fit(kept);
-    if (!next) return null;
-    model = next;
-  }
-  const finalResiduals = points.map((point) => residualOf(model, point));
-  const usedPoints = finalResiduals.filter((value) => value <= 1.5).length;
+  // Paramètres : h0…h7 (h8 = 1) et un décalage commun des rayons (épaisseur des lignes).
+  const residualsFor = (params, points) => {
+    const h = [...params.slice(0, 8), 1];
+    return points.map((point) => {
+      const u = applyHomography(h, point.x, point.y);
+      return Math.hypot(u.x, u.y) - (point.radiusMm + params[8]);
+    });
+  };
+  const fit = (points, allowPerspective) => {
+    let params = [...model.slice(0, 8), 0];
+    let damping = 1e-3;
+    let weights = points.map(() => 1);
+    let residuals = residualsFor(params, points);
+    const cost = (values) => values.reduce((sum, value, index) => sum + weights[index] * value * value, 0);
+    for (let iteration = 0; iteration < 30; iteration += 1) {
+      // Poids robustes (Huber) d’après la dispersion des résidus.
+      const absolute = residuals.map(Math.abs).sort((a, b) => a - b);
+      const sigma = Math.max(0.01, absolute[Math.floor(absolute.length / 2)] * 1.4826);
+      weights = residuals.map((value) => {
+        const ratio = Math.abs(value) / (2 * sigma);
+        return ratio <= 1 ? 1 : (ratio > 3 ? 0 : 1 / ratio);
+      });
+      const free = allowPerspective ? [0, 1, 2, 3, 4, 5, 6, 7, 8] : [0, 1, 2, 3, 4, 5, 8];
+      const jacobian = free.map((index) => {
+        const step = 1e-6 * (1 + Math.abs(params[index]));
+        const shifted = params.slice();
+        shifted[index] += step;
+        const moved = residualsFor(shifted, points);
+        return moved.map((value, point) => (value - residuals[point]) / step);
+      });
+      const n = free.length;
+      const normal = Array.from({ length: n }, () => new Array(n).fill(0));
+      const gradient = new Array(n).fill(0);
+      for (let point = 0; point < points.length; point += 1) {
+        const weight = weights[point];
+        if (!weight) continue;
+        for (let i = 0; i < n; i += 1) {
+          const ji = jacobian[i][point] * weight;
+          gradient[i] -= ji * residuals[point];
+          for (let j = i; j < n; j += 1) normal[i][j] += ji * jacobian[j][point];
+        }
+      }
+      for (let i = 0; i < n; i += 1) for (let j = 0; j < i; j += 1) normal[i][j] = normal[j][i];
+      const before = cost(residuals);
+      let improved = false;
+      for (let attempt = 0; attempt < 8 && !improved; attempt += 1) {
+        const damped = normal.map((row, i) => row.map((value, j) => (i === j ? value * (1 + damping) + 1e-12 : value)));
+        const delta = solveLinearSystem(damped, gradient);
+        if (!delta) { damping *= 10; continue; }
+        const candidate = params.slice();
+        free.forEach((index, k) => { candidate[index] += delta[k]; });
+        const candidateResiduals = residualsFor(candidate, points);
+        if (cost(candidateResiduals) < before) {
+          params = candidate;
+          residuals = candidateResiduals;
+          damping = Math.max(1e-7, damping / 3);
+          improved = true;
+          if (delta.every((value, k) => Math.abs(value) < 1e-9 * (1 + Math.abs(params[free[k]])))) iteration = 30;
+        } else {
+          damping *= 10;
+        }
+      }
+      if (!improved) break;
+    }
+    model = [...params.slice(0, 8), 1];
+    return { residuals, weights };
+  };
+
+  let points = detect(0.3);
+  if (points.length < 200) return null;
+  fit(points, false);
+  points = detect(0.22);
+  if (points.length < 200) return null;
+  fit(points, true);
+  points = detect(0.16);
+  if (points.length < 200) return null;
+  const { residuals, weights } = fit(points, true);
+
+  const used = residuals.filter((_, index) => weights[index] > 0);
+  const ringIds = new Set(points.filter((_, index) => weights[index] > 0).map((point) => point.ringIndex));
   const raysPerRing = (RING_FIT_RAYS * (90 - 2 * RING_FIT_AXIS_GAP_DEG)) / 90;
-  if (usedPoints < raysPerRing * 2) return null;
-  if (Math.abs(model.s / stretch - 1) > 0.02) return null;
+  if (ringIds.size < 3 || used.length < raysPerRing * 2) return null;
+  const rmsMm = Math.sqrt(used.reduce((sum, value) => sum + value * value, 0) / used.length);
+  if (rmsMm > RING_FIT_MAX_RMS_MM) return null;
 
-  // Échelle : régression des rayons mesurés sur les rayons nominaux. L’ordonnée à
-  // l’origine absorbe l’épaisseur des lignes imprimées.
-  const measured = [...model.radii.entries()].map(([ringIndex, radius]) => ({
-    nominal: rings[ringIndex].radiusMm,
-    radius
-  }));
-  if (measured.length < 3) return null;
-  const meanNominal = measured.reduce((sum, item) => sum + item.nominal, 0) / measured.length;
-  const meanRadius = measured.reduce((sum, item) => sum + item.radius, 0) / measured.length;
-  let covariance = 0;
-  let variance = 0;
-  measured.forEach(({ nominal, radius }) => {
-    covariance += (nominal - meanNominal) * (radius - meanRadius);
-    variance += (nominal - meanNominal) ** 2;
-  });
-  const ringPxPerMm = covariance / variance;
-  if (!(ringPxPerMm > 0) || Math.abs(ringPxPerMm / mmToPx - 1) > RING_FIT_MAX_SCALE_GAP) return null;
-
-  const rms = Math.sqrt(finalResiduals.filter((value) => value <= 1.5)
-    .reduce((sum, value) => sum + value * value, 0) / usedPoints);
+  // Image entière → millimètres : image → canevas → travail → mm.
+  const imageToCanvas = [scale, 0, -sourceX * scale - 0.5, 0, scale, -sourceY * scale - 0.5, 0, 0, 1];
+  const toMm = normalizeHomography(multiplyHomography(model, multiplyHomography(toWork, imageToCanvas)));
+  const fromMm = invertHomography(toMm);
+  if (!fromMm) return null;
+  const center = applyHomography(fromMm, 0, 0);
+  // Échelle locale au centre (px par mm), pour l’affichage et la détection des trous.
+  const alongX = applyHomography(fromMm, 1, 0);
+  const alongY = applyHomography(fromMm, 0, 1);
+  const pxPerMmX = Math.hypot(alongX.x - center.x, alongX.y - center.y);
+  const pxPerMmY = Math.hypot(alongY.x - center.x, alongY.y - center.y);
+  if (Math.abs(pxPerMmX / pxPerMm - 1) > 0.08) return null;
   return {
-    center: { x: sourceX + (model.cx + 0.5) / scale, y: sourceY + (model.cy + 0.5) / scale },
-    radiusScaleY: model.s,
-    pxPerMm: ringPxPerMm / scale,
-    ringCount: measured.length,
-    pointCount: usedPoints,
-    rmsPx: rms / scale
+    center,
+    radiusScaleY: pxPerMmY / pxPerMmX,
+    pxPerMm: pxPerMmX,
+    toMm,
+    ringCount: ringIds.size,
+    pointCount: used.length,
+    rmsMm
   };
 }
+
 
 
 async function detectTargetCrop(target) {
@@ -1139,12 +1229,14 @@ function detectImpactComponents(target, image, geometry, maxShots) {
 const HOLE_REFINE_WINDOW_FACTOR = 1.7;
 const HOLE_REFINE_MAX_SIDE_PX = 400;
 const HOLE_REFINE_LEVEL_FRACTION = 0.4;
+const HOLE_REFINE_NOISE_FACTOR = 4;
+const HOLE_REFINE_MIN_FRACTION = 0.12;
 
 // Recalcule le centre d’un trou isolé du disque noir sur l’image à pleine
 // résolution. La détection par contraste local ne garde que la partie la plus
 // nette du trou : sur un scanner à plat, l’ombre grise un côté du trou et
-// décale ce centre de plusieurs dixièmes de millimètre. Ici, tout pixel plus
-// proche du niveau du trou que de celui de l’encre est compté, ombre comprise ;
+// décale ce centre de plusieurs dixièmes de millimètre. Ici, tout pixel qui se
+// distingue nettement du grain de l’encre voisine est compté, ombre comprise ;
 // les anneaux imprimés, trop fins, sont écartés par une ouverture morphologique.
 function refineHoleCenter(image, point, polarity, holeRadiusPx, bullLuminance, bullRadiusPx, geometry, stretchY) {
   const radialDistance = Math.hypot(point.x - geometry.center.x, (point.y - geometry.center.y) / stretchY);
@@ -1175,6 +1267,7 @@ function refineHoleCenter(image, point, polarity, holeRadiusPx, bullLuminance, b
     Math.hypot(x - centerX, (y - centerY) / stretchY) <= radius * HOLE_REFINE_WINDOW_FACTOR;
   const luminance = new Float32Array(width * height);
   const holeValues = [];
+  const inkValues = [];
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x;
@@ -1184,15 +1277,28 @@ function refineHoleCenter(image, point, polarity, holeRadiusPx, bullLuminance, b
       const blue = pixels[offset + 2];
       luminance[index] = 0.299 * red + 0.587 * green + 0.114 * blue;
       if (Math.hypot(x - centerX, (y - centerY) / stretchY) <= radius * 0.6) holeValues.push(luminance[index]);
+      else if (insideWindow(x, y) && Math.hypot(x - centerX, (y - centerY) / stretchY) >= radius * 1.3) inkValues.push(luminance[index]);
     }
   }
-  if (holeValues.length < 10) return null;
+  if (holeValues.length < 10 || inkValues.length < 10) return null;
   holeValues.sort((a, b) => a - b);
+  inkValues.sort((a, b) => a - b);
   const holeLevel = polarity === "bright"
     ? holeValues[Math.floor(holeValues.length * 0.9)]
     : holeValues[Math.floor(holeValues.length * 0.1)];
-  if (Math.abs(holeLevel - bullLuminance) < 3) return null;
-  const threshold = bullLuminance + HOLE_REFINE_LEVEL_FRACTION * (holeLevel - bullLuminance);
+  // Niveau et grain de l’encre mesurés autour du trou (l’éclairage d’une photo varie
+  // d’un endroit à l’autre) ; les anneaux imprimés, clairs, tombent dans la moitié haute.
+  const inkLevel = inkValues[Math.floor(inkValues.length * 0.4)];
+  const inkNoise = inkLevel - inkValues[Math.floor(inkValues.length * 0.1)];
+  const contrast = Math.abs(holeLevel - inkLevel);
+  if (contrast < 3) return null;
+  // Seuil juste au-dessus du grain de l’encre : l’ombre portée par la tranche du carton
+  // assombrit un côté du trou presque jusqu’au noir, et doit compter dans le trou.
+  const margin = Math.min(
+    HOLE_REFINE_LEVEL_FRACTION * contrast,
+    Math.max(HOLE_REFINE_NOISE_FACTOR * inkNoise, HOLE_REFINE_MIN_FRACTION * contrast, 4)
+  );
+  const threshold = inkLevel + Math.sign(holeLevel - inkLevel) * margin;
   const rawMask = new Uint8Array(width * height);
   for (let index = 0; index < rawMask.length; index += 1) {
     rawMask[index] = polarity === "bright" ? luminance[index] >= threshold : luminance[index] <= threshold;
@@ -1374,6 +1480,7 @@ async function runTargetAnalysis(target) {
     target.center = geometry.center;
     target.outerRadiusPx = geometry.outerRadiusPx;
     target.radiusScaleY = geometry.radiusScaleY || 1;
+    target.projection = geometry.projection || null;
     target.shots = detections.shots;
     markTargetChanged(target);
     const zones = detections.componentCount;
@@ -2106,7 +2213,20 @@ function renderOverlay(target) {
   overlay.classList.add(`mode-${state.mode}`);
   overlay.removeAttribute("hidden");
 
-  if (target.center && target.outerRadiusPx) {
+  const fromMm = target.center && target.outerRadiusPx && target.projection
+    ? invertHomography(target.projection.toMm)
+    : null;
+  if (fromMm) {
+    // Anneau 1 tel qu’il apparaît sur la photo (perspective comprise).
+    const radiusMm = disciplineOf(target).outerRingRadiusMm;
+    const points = [];
+    for (let step = 0; step < 180; step += 1) {
+      const angle = (step / 180) * 2 * Math.PI;
+      const point = applyHomography(fromMm, radiusMm * Math.cos(angle), radiusMm * Math.sin(angle));
+      points.push(`${point.x.toFixed(1)},${point.y.toFixed(1)}`);
+    }
+    overlay.appendChild(svgElement("polygon", { points: points.join(" "), class: "overlay-calibration" }));
+  } else if (target.center && target.outerRadiusPx) {
     overlay.appendChild(svgElement("ellipse", {
       cx: target.center.x,
       cy: target.center.y,
@@ -2485,6 +2605,7 @@ function commitOverlayPoint(target, point, mode) {
     target.center = point;
     target.outerRadiusPx = null;
     target.radiusScaleY = 1;
+    target.projection = null;
     target.analysisNote = null;
     state.mode = "radius";
   } else if (mode === "radius") {
@@ -2499,6 +2620,7 @@ function commitOverlayPoint(target, point, mode) {
         if (geometry) {
           // Le clic est ramené à l'échelle horizontale si le scan est étiré verticalement.
           target.radiusScaleY = geometry.radiusScaleY || 1;
+          target.projection = null;
           radius = targetDistancePx(target, point);
         }
         if (geometry && Math.abs(radius - geometry.blackRadiusPx) <= geometry.blackRadiusPx * 0.22) {
@@ -3196,6 +3318,7 @@ elements.cartonDiscipline.addEventListener("change", async () => {
   target.discipline = disciplineId;
   target.expectedShots = defaultShotsPerCartonFor(disciplineId);
   target.radiusScaleY = 1;
+  target.projection = null;
   target.center = null;
   target.outerRadiusPx = null;
   target.shots = [];
