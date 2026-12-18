@@ -327,12 +327,18 @@ function scoreShot(target, point) {
   const distancePx = targetDistancePx(target, point);
   const centerDistanceMm = (distancePx / target.outerRadiusPx) * discipline.outerRingRadiusMm;
   const distanceMm = Math.max(0, centerDistanceMm - discipline.pelletRadiusMm);
+  // Point entier : un plomb qui touche la ligne imprimée prend la valeur supérieure. On
+  // compare donc au bord extérieur des lignes, mesuré sur le carton (calage par anneaux).
+  const lineEdge = target.projection && Number.isFinite(target.projection.lineEdgeMm)
+    ? target.projection.lineEdgeMm
+    : 0;
+  const lineDistanceMm = Math.max(0, distanceMm - lineEdge);
   const uncertaintyReasons = [];
   if (point.uncertaintyReason) uncertaintyReasons.push(point.uncertaintyReason);
 
   let nearestRingDistanceMm = Infinity;
   for (let ring = 1; ring <= 10; ring += 1) {
-    nearestRingDistanceMm = Math.min(nearestRingDistanceMm, Math.abs(distanceMm - ringRadiusMm(discipline, ring)));
+    nearestRingDistanceMm = Math.min(nearestRingDistanceMm, Math.abs(lineDistanceMm - ringRadiusMm(discipline, ring)));
   }
   if (nearestRingDistanceMm <= discipline.uncertaintyBandMm) {
     const threshold = discipline.uncertaintyBandMm.toLocaleString("fr-FR", {
@@ -343,16 +349,16 @@ function scoreShot(target, point) {
   }
   const withUncertainty = (integer, decimal) => ({ integer, decimal, uncertaintyReasons });
 
-  if (distanceMm > discipline.outerRingRadiusMm + 1e-9) {
+  if (lineDistanceMm > discipline.outerRingRadiusMm + 1e-9) {
     if (Number.isFinite(point.manualDecimal)) {
       return { integer: manualIntegerOf(point.manualDecimal), decimal: point.manualDecimal, uncertaintyReasons: [], manual: true, computedDecimal: 0 };
     }
     return withUncertainty(0, 0);
   }
 
-  const integer = distanceMm <= tenRadius
+  const integer = lineDistanceMm <= tenRadius
     ? 10
-    : Math.max(1, 10 - Math.ceil((distanceMm - tenRadius) / ringWidth - 1e-9));
+    : Math.max(1, 10 - Math.ceil((lineDistanceMm - tenRadius) / ringWidth - 1e-9));
   // Règle ISSF, tronquée au dixième et plafonnée à 10,9
   // (pistolet 10 m : 11 − distance centre/centre / 8 mm).
   const issfDecimal = Math.floor(
@@ -541,7 +547,7 @@ function detectTargetGeometry(target, image) {
     outerRadiusPx,
     radiusScaleY,
     ringCount: rings ? rings.ringCount : 0,
-    projection: rings ? { toMm: rings.toMm, rmsMm: rings.rmsMm } : null,
+    projection: rings ? { toMm: rings.toMm, rmsMm: rings.rmsMm, lineEdgeMm: rings.lineEdgeMm, lineWidthMm: rings.lineWidthMm } : null,
     crop: { x: left, y: top, width: right - left, height: bottom - top }
   };
 }
@@ -718,6 +724,8 @@ const RING_FIT_AXIS_GAP_DEG = 8;
 // le calage reste meilleur que sur le disque noir seul, mais la note le signale.
 const RING_FIT_MAX_RMS_MM = 0.25;
 const RING_FIT_GOOD_RMS_MM = 0.1;
+// Épaisseur maximale retenue pour une ligne d’anneau (au-delà : flou de la photo).
+const RING_LINE_MAX_WIDTH_MM = 0.3;
 
 // Homographies 3 × 3 (tableaux de 9 nombres, ligne par ligne).
 function applyHomography(h, x, y) {
@@ -866,7 +874,21 @@ function fitTargetProjection(image, imageWidth, imageHeight, discipline, disk) {
         for (let index = lowIndex; index <= highIndex; index += 1) if (values[index] > values[best]) best = index;
         if (best <= lowIndex || best >= highIndex) return;
         const sorted = values.slice().sort((a, b) => a - b);
-        if (values[best] - sorted[Math.floor(sorted.length / 2)] < 15) return;
+        const baseline = sorted[Math.floor(sorted.length / 2)];
+        if (values[best] - baseline < 15) return;
+        // Épaisseur de la ligne imprimée : largeur à mi-hauteur du pic.
+        const halfLevel = (values[best] + baseline) / 2;
+        let lowEdge = best;
+        while (lowEdge > 0 && values[lowEdge - 1] > halfLevel) lowEdge -= 1;
+        let highEdge = best;
+        while (highEdge < values.length - 1 && values[highEdge + 1] > halfLevel) highEdge += 1;
+        const lowCross = lowEdge > 0
+          ? lowEdge - (values[lowEdge] - halfLevel) / (values[lowEdge] - values[lowEdge - 1])
+          : lowEdge;
+        const highCross = highEdge < values.length - 1
+          ? highEdge + (values[highEdge] - halfLevel) / (values[highEdge] - values[highEdge + 1])
+          : highEdge;
+        const lineWidthMm = (highCross - lowCross) * stepMm;
         const left = values[best - 1];
         const right = values[best + 1];
         const curvature = left - 2 * values[best] + right;
@@ -874,7 +896,7 @@ function fitTargetProjection(image, imageWidth, imageHeight, discipline, disk) {
         const r = firstR + (best + offset) * stepMm;
         const canvasPoint = applyHomography(toCanvas, r * cos, r * sin);
         const workPoint = applyHomography(toWork, canvasPoint.x, canvasPoint.y);
-        points.push({ x: workPoint.x, y: workPoint.y, radiusMm: ringInfo.radiusMm, ringIndex });
+        points.push({ x: workPoint.x, y: workPoint.y, radiusMm: ringInfo.radiusMm, ringIndex, lineWidthMm });
       });
     }
     return points;
@@ -945,9 +967,11 @@ function fitTargetProjection(image, imageWidth, imageHeight, discipline, disk) {
       if (!improved) break;
     }
     model = [...params.slice(0, 8), 1];
+    lineOffsetMm = params[8];
     return { residuals, weights };
   };
 
+  let lineOffsetMm = 0;
   let points = detect(0.3);
   if (points.length < 200) return null;
   fit(points, false);
@@ -964,6 +988,18 @@ function fitTargetProjection(image, imageWidth, imageHeight, discipline, disk) {
   if (ringIds.size < 3 || used.length < raysPerRing * 2) return null;
   const rmsMm = Math.sqrt(used.reduce((sum, value) => sum + value * value, 0) / used.length);
   if (rmsMm > RING_FIT_MAX_RMS_MM) return null;
+  // Bord extérieur des lignes imprimées, par rapport aux rayons officiels : milieu de la
+  // ligne (décalage commun ajusté) plus une demi-épaisseur. Au décompte, un plomb qui
+  // touche la ligne prend la valeur supérieure.
+  const widths = points
+    .filter((_, index) => weights[index] > 0)
+    .map((point) => point.lineWidthMm)
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  const lineWidthMm = widths.length
+    ? Math.min(RING_LINE_MAX_WIDTH_MM, widths[Math.floor(widths.length / 2)])
+    : 0;
+  const lineEdgeMm = Math.max(-RING_LINE_MAX_WIDTH_MM, Math.min(RING_LINE_MAX_WIDTH_MM, lineOffsetMm + lineWidthMm / 2));
 
   // Image entière → millimètres : image → canevas → travail → mm.
   const imageToCanvas = [scale, 0, -sourceX * scale - 0.5, 0, scale, -sourceY * scale - 0.5, 0, 0, 1];
@@ -984,7 +1020,9 @@ function fitTargetProjection(image, imageWidth, imageHeight, discipline, disk) {
     toMm,
     ringCount: ringIds.size,
     pointCount: used.length,
-    rmsMm
+    rmsMm,
+    lineWidthMm,
+    lineEdgeMm
   };
 }
 
