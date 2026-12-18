@@ -196,9 +196,9 @@ select {
 .overlay-crosshair-line { fill: none; stroke: #e5f2ca; stroke-width: 1.6; filter: drop-shadow(0 1px 2px rgba(0,0,0,.8)); pointer-events: none; }
 .overlay-center-crosshair .overlay-crosshair-line { stroke: #d7ed9b; }
 .overlay-crosshair-center { fill: #d7ed9b; stroke: #22563b; stroke-width: 1.2; pointer-events: none; }
-.overlay-shot-circle { fill: rgba(231,118,82,.17); stroke: #e77652; stroke-width: 1.7; pointer-events: none; }
+.overlay-shot-circle { fill: rgba(231,118,82,.1); stroke: #e77652; stroke-width: 1; pointer-events: none; }
 .overlay-shot-uncertain { fill: rgba(244, 185, 71, .22); stroke: #d2911c; stroke-dasharray: 3 2; }
-.overlay-shot-cursor { fill: rgba(231,118,82,.1); stroke: #fff0e8; stroke-width: 1.6; }
+.overlay-shot-cursor { fill: rgba(231,118,82,.06); stroke: #fff0e8; stroke-width: 1; }
 .overlay-crop-selection { fill: rgba(0,104,255,.05); stroke: #0068ff; stroke-width: 4; stroke-dasharray: 12 5; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 1px 3px rgba(0,0,0,.95)); pointer-events: none; }
 .overlay-cursor-arms .overlay-crosshair-line { stroke: #fff3e8; }
 .overlay-touch-guide { stroke: #fff3e8; stroke-width: 1.2; stroke-dasharray: 3 2; filter: drop-shadow(0 1px 2px rgba(0,0,0,.8)); pointer-events: none; }

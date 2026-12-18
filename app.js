@@ -2926,7 +2926,18 @@ function render() {
 
 function renderImageZoom(target) {
   const zoom = target && Number.isFinite(target.zoom) ? target.zoom : MIN_IMAGE_ZOOM;
-  const transform = target && zoom !== MIN_IMAGE_ZOOM ? `scale(${zoom})` : "";
+  let transform = "";
+  if (target && zoom !== MIN_IMAGE_ZOOM) {
+    // Le zoom vise le centre de la cible (pas le milieu de l’image), sans sortir de l’image.
+    const maxShift = (zoom - 1) / 2;
+    const shiftOf = (value, size) => {
+      if (!Number.isFinite(value) || !size) return 0;
+      return Math.max(-maxShift, Math.min(maxShift, -zoom * (value / size - 0.5)));
+    };
+    const shiftX = target.center ? shiftOf(target.center.x, target.width) : 0;
+    const shiftY = target.center ? shiftOf(target.center.y, target.height) : 0;
+    transform = `translate(${(shiftX * 100).toFixed(3)}%, ${(shiftY * 100).toFixed(3)}%) scale(${zoom})`;
+  }
   elements.image.style.transform = transform;
   elements.overlay.style.transform = transform;
   elements.zoomControls.hidden = !target;
