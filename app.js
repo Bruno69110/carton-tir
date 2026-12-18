@@ -51,6 +51,8 @@ function pelletRadiusPx(target) {
 const SHOTS_PER_CARTON_KEY = "carton.shots-per-carton.v1";
 const MAX_SPLIT_SHOTS_PER_COMPONENT = 10;
 const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
+// Gain minimal (en fraction de l’aire d’un trou) pour compter un plomb de plus dans une zone.
+const DISC_SPLIT_MIN_GAIN = 0.3;
 const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const MATCH_SHOT_LIMIT = 60;
 const BULL_MORPHOLOGY_RADIUS = 1;
@@ -1255,6 +1257,79 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const shots = [];
   let mergedCount = 0;
   let ignoredCount = 0;
+  // Sur fond de scanner noir, le papier arraché au bord d’un trou ressort clair sur
+  // l’encre : ce lambeau formerait un second « trou clair » collé au vrai trou. Une
+  // zone claire qui touche une zone sombre lui est donc rattachée.
+  const darkLabels = new Int32Array(pixelCount).fill(-1);
+  components.forEach((component, index) => {
+    if (component.polarity === "dark") component.pixels.forEach((pixel) => { darkLabels[pixel] = index; });
+  });
+  const flapReach = 2;
+  for (let index = components.length - 1; index >= 0; index -= 1) {
+    const flap = components[index];
+    if (flap.polarity !== "bright") continue;
+    let owner = -1;
+    for (const pixel of flap.pixels) {
+      const x = pixel % width;
+      const y = Math.floor(pixel / width);
+      for (let dy = -flapReach; dy <= flapReach && owner < 0; dy += 1) {
+        for (let dx = -flapReach; dx <= flapReach; dx += 1) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          if (darkLabels[ny * width + nx] >= 0) {
+            owner = darkLabels[ny * width + nx];
+            break;
+          }
+        }
+      }
+      if (owner >= 0) break;
+    }
+    if (owner < 0) continue;
+    const hole = components[owner];
+    hole.pixels = hole.pixels.concat(flap.pixels);
+    flap.pixels.forEach((pixel) => { darkLabels[pixel] = owner; });
+    let sumX = 0;
+    let sumY = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    hole.pixels.forEach((pixel) => {
+      const x = pixel % width;
+      const y = Math.floor(pixel / width);
+      sumX += x;
+      sumY += y;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    });
+    hole.area = hole.pixels.length;
+    hole.centerX = sumX / hole.area;
+    hole.centerY = sumY / hole.area;
+    hole.boxWidth = maxX - minX + 1;
+    hole.boxHeight = maxY - minY + 1;
+    hole.density = hole.area / (hole.boxWidth * hole.boxHeight);
+    components.splice(index, 1);
+    // Les indices des zones suivantes ont changé : on refait l’étiquetage.
+    darkLabels.fill(-1);
+    components.forEach((component, label) => {
+      if (component.polarity === "dark") component.pixels.forEach((pixel) => { darkLabels[pixel] = label; });
+    });
+  }
+
+  // Rayon visible d’un trou isolé, mesuré sur les trous compacts de ce carton (le papier
+  // se referme un peu : il est souvent plus petit que le plomb).
+  const compactRadii = components
+    .filter((component) => component.density >= 0.65
+      && Math.max(component.boxWidth / component.boxHeight, component.boxHeight / component.boxWidth) <= 1.3
+      && component.area >= expectedHoleArea * 0.5 && component.area <= expectedHoleArea * 1.3)
+    .map((component) => Math.sqrt(component.area / (Math.PI * stretchY)))
+    .sort((a, b) => a - b);
+  const holeRadius = compactRadii.length
+    ? compactRadii[Math.floor(compactRadii.length / 2)]
+    : expectedHoleRadius * 0.95;
   const candidates = components.map((component) => {
     const estimatedCount = Math.max(1, Math.round(component.area / (expectedHoleArea * HOLE_AREA_ESTIMATE_FACTOR)));
     const aspectRatio = Math.max(component.boxWidth / component.boxHeight, component.boxHeight / component.boxWidth);
@@ -1265,21 +1340,34 @@ function detectImpactComponents(target, image, geometry, maxShots) {
     }
     return {
       component,
-      estimatedCount,
+      estimatedCount: 1,
+      fits: [null, fitHoleDiscs(component, 1, width, holeRadius, stretchY)],
       confidence: component.density / Math.sqrt(aspectRatio)
     };
   }).filter(Boolean).sort((a, b) => b.confidence - a.confidence);
 
-  // Trop de repères estimés : on réduit d’abord le découpage des groupes fusionnés
-  // (estimation approximative) avant d’écarter un trou isolé bien identifié.
-  let estimatedTotal = candidates.reduce((total, candidate) => total + candidate.estimatedCount, 0);
-  while (estimatedTotal > maxShots) {
-    const mostSplit = candidates
-      .filter((candidate) => candidate.estimatedCount > 1)
-      .sort((a, b) => a.component.area / a.estimatedCount - b.component.area / b.estimatedCount)[0];
-    if (!mostSplit) break;
-    mostSplit.estimatedCount -= 1;
-    estimatedTotal -= 1;
+  // Nombre de plombs par trou : chaque zone en compte d’abord un. Tant qu’il reste des
+  // plombs à placer, on en ajoute un là où un cercle de plus explique le mieux la forme
+  // du trou (trous qui se chevauchent). Un trou à peine plus grand qu’un plomb n’en
+  // reçoit pas un second : le cercle ajouté déborderait sur l’encre ou le papier.
+  const discArea = Math.PI * holeRadius * holeRadius * stretchY;
+  let budget = maxShots - candidates.length;
+  while (budget > 0) {
+    let best = null;
+    let bestGain = discArea * DISC_SPLIT_MIN_GAIN;
+    candidates.forEach((candidate) => {
+      const next = candidate.estimatedCount + 1;
+      if (next > MAX_SPLIT_SHOTS_PER_COMPONENT) return;
+      if (!candidate.fits[next]) candidate.fits[next] = fitHoleDiscs(candidate.component, next, width, holeRadius, stretchY);
+      const gain = candidate.fits[next].score - candidate.fits[candidate.estimatedCount].score;
+      if (gain > bestGain) {
+        best = candidate;
+        bestGain = gain;
+      }
+    });
+    if (!best) break;
+    best.estimatedCount += 1;
+    budget -= 1;
   }
 
   let surplusCount = 0;
@@ -1290,7 +1378,13 @@ function detectImpactComponents(target, image, geometry, maxShots) {
       return;
     }
     if (detectedCount > 1) mergedCount += 1;
-    const componentShots = splitImpactComponent(component, detectedCount, width, scaleX, scaleY);
+    const componentShots = detectedCount > 1
+      ? candidates.find((candidate) => candidate.component === component).fits[detectedCount].centers.map((center) => ({
+        x: (center.x + 0.5) / scaleX,
+        y: (center.y + 0.5) / scaleY,
+        uncertaintyReason: "Centre estimé dans un groupe d’impacts fusionnés."
+      }))
+      : splitImpactComponent(component, 1, width, scaleX, scaleY);
     if (detectedCount === 1) {
       const refined = refineHoleCenter(image, componentShots[0], component.polarity, fullHoleRadiusPx,
         bullLuminance, geometry.blackRadiusPx, geometry, stretchY);
@@ -1465,6 +1559,74 @@ function refineHoleCenter(image, point, polarity, holeRadiusPx, bullLuminance, b
   return { x: refinedX, y: refinedY };
 }
 
+
+// Place « count » cercles de la taille d’un trou pour recouvrir au mieux la zone :
+// score = pixels de la zone recouverts − 1,5 × pixels recouverts hors de la zone.
+// Départ : répartition le long de l’axe principal, puis recherche locale.
+function fitHoleDiscs(component, count, width, holeRadius, stretchY) {
+  const points = component.pixels.map((pixel) => ({ x: pixel % width, y: Math.floor(pixel / width) }));
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  points.forEach((point) => {
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
+  });
+  const margin = Math.ceil(holeRadius * stretchY) + 3;
+  const left = minX - margin;
+  const top = minY - margin;
+  const gridWidth = maxX - minX + 1 + 2 * margin;
+  const gridHeight = maxY - minY + 1 + 2 * margin;
+  const inside = new Uint8Array(gridWidth * gridHeight);
+  points.forEach((point) => { inside[(point.y - top) * gridWidth + point.x - left] = 1; });
+  const radiusSquared = holeRadius * holeRadius;
+  const scoreOf = (centers) => {
+    let covered = 0;
+    let outside = 0;
+    for (let y = 0; y < gridHeight; y += 1) {
+      for (let x = 0; x < gridWidth; x += 1) {
+        const px = x + left;
+        const py = y + top;
+        let hit = false;
+        for (let index = 0; index < centers.length && !hit; index += 1) {
+          const dx = px - centers[index].x;
+          const dy = (py - centers[index].y) / stretchY;
+          if (dx * dx + dy * dy <= radiusSquared) hit = true;
+        }
+        if (!hit) continue;
+        if (inside[y * gridWidth + x]) covered += 1;
+        else outside += 1;
+      }
+    }
+    return covered - 1.5 * outside;
+  };
+  let centers = splitImpactComponent(component, count, width, 1, 1)
+    .map((center) => ({ x: center.x - 0.5, y: center.y - 0.5 }));
+  let score = scoreOf(centers);
+  const directions = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  [3, 1.5, 0.75, 0.4].forEach((step) => {
+    for (let pass = 0; pass < 25; pass += 1) {
+      let improved = false;
+      for (let index = 0; index < centers.length; index += 1) {
+        for (const [dx, dy] of directions) {
+          const moved = centers.slice();
+          moved[index] = { x: centers[index].x + dx * step, y: centers[index].y + dy * step };
+          const movedScore = scoreOf(moved);
+          if (movedScore > score) {
+            centers = moved;
+            score = movedScore;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+  });
+  return { centers, score };
+}
 
 function splitImpactComponent(component, count, width, scaleX, scaleY) {
   const points = component.pixels.map((pixel) => ({
