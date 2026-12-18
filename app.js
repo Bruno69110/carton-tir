@@ -53,6 +53,9 @@ const MAX_SPLIT_SHOTS_PER_COMPONENT = 10;
 const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
 // Gain minimal (en fraction de l’aire d’un trou) pour compter un plomb de plus dans une zone.
 const DISC_SPLIT_MIN_GAIN = 0.3;
+// Au-dessous de cette fraction de l’aire d’un trou, une zone sombre plus claire que
+// l’encre est une annotation (crayon), pas un trou.
+const PENCIL_MAX_AREA_FRACTION = 0.5;
 const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const MATCH_SHOT_LIMIT = 60;
 const BULL_MORPHOLOGY_RADIUS = 1;
@@ -1295,6 +1298,18 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const shots = [];
   let mergedCount = 0;
   let ignoredCount = 0;
+  // Annotations au crayon (scores notés sur le carton) : une petite zone sombre plus
+  // claire que l’encre du disque noir n’est pas un trou, qui montre le fond du scanner
+  // ou ce qui est derrière le carton.
+  for (let index = components.length - 1; index >= 0; index -= 1) {
+    const component = components[index];
+    if (component.polarity !== "dark" || component.area >= expectedHoleArea * PENCIL_MAX_AREA_FRACTION) continue;
+    const luminances = component.pixels
+      .map((pixel) => 0.299 * pixels[pixel * 4] + 0.587 * pixels[pixel * 4 + 1] + 0.114 * pixels[pixel * 4 + 2])
+      .sort((a, b) => a - b);
+    if (luminances[Math.floor(luminances.length / 2)] > bullLuminance) components.splice(index, 1);
+  }
+
   // Sur fond de scanner noir, le papier arraché au bord d’un trou ressort clair sur
   // l’encre : ce lambeau formerait un second « trou clair » collé au vrai trou. Une
   // zone claire qui touche une zone sombre lui est donc rattachée.
