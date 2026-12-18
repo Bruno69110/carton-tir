@@ -54,6 +54,7 @@ const HOLE_AREA_ESTIMATE_FACTOR = 0.85;
 const MAX_SINGLE_HOLE_ASPECT_RATIO = 2.1;
 const MATCH_SHOT_LIMIT = 60;
 const BULL_MORPHOLOGY_RADIUS = 1;
+const BULL_EDGE_MARGIN = 0.04;
 const DARK_HOLE_LUMINANCE_RATIO = 0.5;
 const DARK_HOLE_MIN_BULL_LUMINANCE = 1;
 const TOUCH_POINTER_OFFSET_PX = 60;
@@ -546,6 +547,7 @@ function detectTargetGeometry(target, image) {
 const DISK_REFINE_MAX_SIDE_PX = 1600;
 const DISK_REFINE_RAYS = 360;
 const MAX_SCAN_STRETCH = 0.06;
+const DISK_HOLE_MIN_INK_LEVEL = 20;
 
 // Ajuste un cercle (centre et rayon) sur le bord du disque noir, mesuré au
 // sous-pixel le long de rayons partant de l’extérieur. Les rayons perturbés par
@@ -603,6 +605,10 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
   if (blackLevel === null || paperLevel === null || paperLevel - blackLevel < 40) return null;
   const threshold = (blackLevel + paperLevel) / 2;
   const sustain = Math.max(2, Math.round(radius * 0.02));
+  // Encre grise et fond de scanner noir : un trou est nettement plus noir que l’encre.
+  // Un rayon qui traverse un trou près du bord ne mesure pas le bord du disque : il est
+  // écarté. Avec un noir écrasé (encre presque à 0), la distinction est impossible.
+  const holeThreshold = blackLevel >= DISK_HOLE_MIN_INK_LEVEL ? blackLevel * DARK_HOLE_LUMINANCE_RATIO : -1;
 
   const edgePoints = [];
   for (let ray = 0; ray < DISK_REFINE_RAYS; ray += 1) {
@@ -610,6 +616,14 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     const at = (r) => sample(centerX + cos * r, centerY + sin * r);
+    if (holeThreshold > 0) {
+      let crossesHole = false;
+      for (let r = radius * 1.12; r >= radius * 0.85 && !crossesHole; r -= 1) {
+        const value = at(r);
+        if (value !== null && value < holeThreshold) crossesHole = true;
+      }
+      if (crossesHole) continue;
+    }
     let previous = at(radius * 1.12);
     for (let r = radius * 1.12 - 0.5; r >= radius * 0.85; r -= 0.5) {
       const current = at(r);
@@ -632,7 +646,7 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
       previous = current;
     }
   }
-  if (edgePoints.length < DISK_REFINE_RAYS * 0.5) return null;
+  if (edgePoints.length < DISK_REFINE_RAYS * 0.4) return null;
 
   // Ajustement par moindres carrés d’une ellipse alignée sur les axes de l’image :
   // un scanner à défilement peut étirer l’image d’un ou deux pour cent dans le
@@ -672,13 +686,17 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
   const residualOf = (ellipse, { x, y }) =>
     Math.abs(Math.hypot((x - ellipse.x) / ellipse.rx, (y - ellipse.y) / ellipse.ry) - 1) * ellipse.rx;
 
+  // Ajustement robuste : on écarte à plusieurs reprises les points trop éloignés
+  // (trou ou chiffre collé au bord), l’ellipse se recentrant à chaque passe.
   let ellipse = fitEllipse(edgePoints);
   if (!ellipse) return null;
-  const residuals = edgePoints.map((point) => residualOf(ellipse, point));
-  const spread = median(residuals.slice()) * 1.4826;
-  const kept = edgePoints.filter((_, index) => residuals[index] <= Math.max(1, 3 * spread));
-  if (kept.length < DISK_REFINE_RAYS * 0.4) return null;
-  ellipse = fitEllipse(kept);
+  for (let pass = 0; pass < 3 && ellipse; pass += 1) {
+    const residuals = edgePoints.map((point) => residualOf(ellipse, point));
+    const spread = median(residuals.slice()) * 1.4826;
+    const kept = edgePoints.filter((_, index) => residuals[index] <= Math.max(1, 3 * spread));
+    if (kept.length < DISK_REFINE_RAYS * 0.3) return null;
+    ellipse = fitEllipse(kept);
+  }
   if (!ellipse || Math.abs(ellipse.rx / radius - 1) > 0.1) return null;
   const radiusScaleY = ellipse.ry / ellipse.rx;
   if (Math.abs(radiusScaleY - 1) > MAX_SCAN_STRETCH) return null;
@@ -694,7 +712,10 @@ function refineBlackDisk(image, imageWidth, imageHeight, coarse) {
 const RING_FIT_MAX_SIDE_PX = 2400;
 const RING_FIT_RAYS = 720;
 const RING_FIT_AXIS_GAP_DEG = 8;
-const RING_FIT_MAX_RMS_MM = 0.12;
+// Au-delà de 0,1 mm d’écart moyen, le carton est déformé (glissé dans le scanner) :
+// le calage reste meilleur que sur le disque noir seul, mais la note le signale.
+const RING_FIT_MAX_RMS_MM = 0.25;
+const RING_FIT_GOOD_RMS_MM = 0.1;
 
 // Homographies 3 × 3 (tableaux de 9 nombres, ligne par ligne).
 function applyHomography(h, x, y) {
@@ -988,9 +1009,11 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   const scaleY = height / target.height;
   const centerX = geometry.center.x * scaleX;
   const centerY = geometry.center.y * scaleY;
-  const radiusX = geometry.outerRadiusPx * scaleX * 1.04;
+  // Zone de recherche : jusqu’au centre d’un plomb qui touche encore le cercle 1.
+  const searchFactor = Math.max(1.04, 1 + (disciplineOf(target).pelletRadiusMm * 1.2) / disciplineOf(target).outerRingRadiusMm);
+  const radiusX = geometry.outerRadiusPx * scaleX * searchFactor;
   const stretchY = geometry.radiusScaleY || 1;
-  const radiusY = geometry.outerRadiusPx * scaleY * stretchY * 1.04;
+  const radiusY = geometry.outerRadiusPx * scaleY * stretchY * searchFactor;
   const blackRadius = geometry.blackRadiusPx * scaleX;
   // Distance au centre corrigée de l’étirement vertical du scan.
   const radialDistanceOf = (x, y) => Math.hypot(x - centerX, (y - centerY) / stretchY);
@@ -1067,8 +1090,15 @@ function detectImpactComponents(target, image, geometry, maxShots) {
     const red = pixels[offset];
     const green = pixels[offset + 1];
     const blue = pixels[offset + 2];
-    const insideBlackBull = radialDistanceOf(x, y) <= blackRadius;
+    const bullRadial = radialDistanceOf(x, y);
+    const insideBlackBull = bullRadial <= blackRadius;
     const luminance = 0.299 * red + 0.587 * green + 0.114 * blue;
+    // Près du bord du disque noir, l’encre déborde parfois du bord calculé (carton un peu
+    // déformé) et passerait pour un trou sombre sur le papier : un pixel sombre n’y est
+    // retenu que s’il est franchement plus noir que l’encre (fond de scanner).
+    const nearBullEdge = bullRadial > blackRadius * (1 - BULL_EDGE_MARGIN)
+      && bullRadial <= blackRadius * (1 + BULL_EDGE_MARGIN);
+    if (nearBullEdge && luminance <= darkHoleLuminance) return DARK;
     const radialDistance = Math.hypot(x - centerX, y - centerY) || 1;
     const backgroundLuminance = insideBlackBull
       ? localLuminance(x, y)
@@ -1083,7 +1113,7 @@ function detectImpactComponents(target, image, geometry, maxShots) {
     }
     const contrastThreshold = Math.max(24, backgroundLuminance * 0.16);
     const colorSpread = Math.max(red, green, blue) - Math.min(red, green, blue);
-    if (contrast <= -contrastThreshold) return DARK;
+    if (contrast <= -contrastThreshold) return nearBullEdge ? 0 : DARK;
     return contrast >= contrastThreshold
       && (backgroundLuminance < 175 || Math.min(red, green, blue) > 175)
       && colorSpread <= Math.max(18, luminance * 0.1)
@@ -1097,7 +1127,10 @@ function detectImpactComponents(target, image, geometry, maxShots) {
   }
 
   const openedMask = new Uint8Array(pixelCount);
-  const bullMaskRadius = blackRadius * 1.08;
+  // Ouverture morphologique sur toute la zone des anneaux : elle retire les lignes et
+  // chiffres imprimés, assez fins, qui sinon relieraient un trou sombre du papier à
+  // tout un anneau (le trou serait alors écarté avec l’anneau).
+  const bullMaskRadius = Math.max(blackRadius * 1.08, radiusX);
   const bullLeft = Math.max(0, Math.floor(centerX - bullMaskRadius));
   const bullRight = Math.min(width - 1, Math.ceil(centerX + bullMaskRadius));
   const bullTop = Math.max(0, Math.floor(centerY - bullMaskRadius * stretchY));
@@ -1544,7 +1577,9 @@ async function runTargetAnalysis(target) {
       ? " 1 zone étendue a été séparée approximativement en plusieurs impacts."
       : ` ${detections.mergedCount} zones étendues ont été séparées approximativement en plusieurs impacts.`;
     const calibrationLabel = geometry.ringCount
-      ? ` Cible calée sur ${geometry.ringCount} anneaux imprimés.`
+      ? ` Cible calée sur ${geometry.ringCount} anneaux imprimés${geometry.projection && geometry.projection.rmsMm > RING_FIT_GOOD_RMS_MM
+        ? ` ; carton déformé (écart moyen aux anneaux ${geometry.projection.rmsMm.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} mm) : précision réduite, vérifiez les dixièmes`
+        : ""}.`
       : " Cible calée sur le disque noir (anneaux peu lisibles).";
     const countLabel = shots === expected
       ? `${shots}/${expected} plombs repérés.`
