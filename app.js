@@ -2860,6 +2860,8 @@ function resizeStage(target) {
 
 function render() {
   const target = activeTarget();
+  // Un carton est ouvert : l’en-tête se fait discret pour laisser la place au carton.
+  document.body.classList.toggle("has-target", Boolean(target));
   renderDisciplineChoice();
   const isExperimentalTarget = target && target.discipline === "carabine-10m";
   elements.disciplineWarning.hidden = !isExperimentalTarget;
