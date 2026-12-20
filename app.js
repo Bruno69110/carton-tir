@@ -96,6 +96,7 @@ const state = {
   savedMatches: [],
   savedSeriesLoadError: null,
   watch: null,
+  watchWarning: null,
   selectedDiscipline: DEFAULT_DISCIPLINE,
   negativeView: loadNegativeView(),
   defaultShotsPerCarton: {
@@ -3398,6 +3399,9 @@ async function addImageFiles(imageFiles, { activate = true, disciplineId = state
 // ---- Surveillance d’un dossier de scans (Chrome / Edge sur ordinateur) ----
 
 const WATCH_INTERVAL_MS = 2000;
+const WATCH_MAX_FAILED_READS = 3; // dossier illisible 3 fois de suite : arrêt
+const WATCH_MAX_FILE_ATTEMPTS = 3; // un scan illisible est réessayé 3 fois
+const WATCH_ACTIVE_KEY = "carton.watch-active.v1";
 const WATCHED_IMAGE_PATTERN = /\.(jpe?g|png|webp|pdf)$/i;
 
 function supportsFolderWatch() {
@@ -3431,9 +3435,35 @@ async function listFolderImages(handle) {
   const items = [];
   for await (const [name, entry] of handle.entries()) {
     if (entry.kind !== "file" || !WATCHED_IMAGE_PATTERN.test(name)) continue;
-    items.push({ name, file: await entry.getFile() });
+    try {
+      items.push({ name, file: await entry.getFile() });
+    } catch {
+      // Fichier en cours d’écriture, renommé ou verrouillé : on le reverra au passage suivant.
+    }
   }
   return items.sort((a, b) => a.file.lastModified - b.file.lastModified || a.name.localeCompare(b.name));
+}
+
+function rememberFolderWatch(name) {
+  try {
+    if (name) window.localStorage.setItem(WATCH_ACTIVE_KEY, name);
+    else window.localStorage.removeItem(WATCH_ACTIVE_KEY);
+  } catch {
+    // Stockage indisponible : seul l’avertissement après rechargement est perdu.
+  }
+}
+
+// Après un rechargement de la page, le navigateur a coupé la surveillance : on le dit.
+function restoreFolderWatchWarning() {
+  let name = null;
+  try {
+    name = window.localStorage.getItem(WATCH_ACTIVE_KEY);
+  } catch {
+    return;
+  }
+  if (name && supportsFolderWatch()) {
+    state.watchWarning = `La page a été rechargée ou rouverte : la surveillance du dossier « ${name} » est arrêtée et les nouveaux scans ne sont plus importés. Cliquez sur « Surveiller un dossier » pour la relancer.`;
+  }
 }
 
 async function startFolderWatch() {
@@ -3445,7 +3475,7 @@ async function startFolderWatch() {
     return;
   }
 
-  const watch = { handle, seen: new Set(), pending: new Map(), timer: null, busy: false, received: 0 };
+  const watch = { handle, seen: new Set(), pending: new Map(), attempts: new Map(), failedReads: 0, timer: null, busy: false, received: 0 };
   try {
     const existing = await listFolderImages(handle);
     if (existing.length && !window.confirm(
@@ -3460,6 +3490,8 @@ async function startFolderWatch() {
 
   stopFolderWatch(false);
   state.watch = watch;
+  state.watchWarning = null;
+  rememberFolderWatch(handle.name);
   watch.timer = window.setInterval(pollWatchedFolder, WATCH_INTERVAL_MS);
   render();
   showToast(`Dossier « ${handle.name} » surveillé : chaque nouveau scan sera importé et analysé.`);
@@ -3471,8 +3503,22 @@ function stopFolderWatch(notify = true) {
   window.clearInterval(state.watch.timer);
   const name = state.watch.handle.name;
   state.watch = null;
+  if (notify) {
+    rememberFolderWatch(null);
+    state.watchWarning = null;
+  }
   render();
   if (notify) showToast(`Surveillance du dossier « ${name} » arrêtée.`);
+}
+
+// Arrêt non demandé : l’avertissement reste affiché jusqu’à la relance.
+function failFolderWatch(watch, reason) {
+  if (state.watch !== watch) return;
+  const name = watch.handle.name;
+  stopFolderWatch(false);
+  rememberFolderWatch(null);
+  state.watchWarning = `La surveillance du dossier « ${name} » s’est arrêtée (${reason}) : les nouveaux scans ne sont plus importés. Cliquez sur « Surveiller un dossier » pour la relancer.`;
+  render();
 }
 
 async function pollWatchedFolder() {
@@ -3480,8 +3526,18 @@ async function pollWatchedFolder() {
   if (!watch || watch.busy) return;
   watch.busy = true;
   try {
+    let items;
+    try {
+      items = await listFolderImages(watch.handle);
+      watch.failedReads = 0;
+    } catch (error) {
+      // Le dossier lui-même est illisible : on insiste un peu avant d’abandonner.
+      watch.failedReads += 1;
+      if (watch.failedReads >= WATCH_MAX_FAILED_READS) failFolderWatch(watch, `dossier illisible : ${error.message}`);
+      return;
+    }
     const ready = [];
-    for (const { name, file } of await listFolderImages(watch.handle)) {
+    for (const { name, file } of items) {
       if (watch.seen.has(name)) continue;
       // On attend que la taille du fichier soit stable : le scanner a fini d’écrire.
       if (file.size > 0 && watch.pending.get(name) === file.size) {
@@ -3494,10 +3550,8 @@ async function pollWatchedFolder() {
     }
     if (ready.length && state.watch === watch) await importScannedFiles(ready, watch);
   } catch (error) {
-    if (state.watch === watch) {
-      stopFolderWatch(false);
-      showToast(`Surveillance arrêtée : ${error.message}`);
-    }
+    // Erreur imprévue : on la signale sans arrêter la surveillance.
+    showToast(`Scan non importé : ${error.message} Nouvel essai dans quelques secondes.`);
   } finally {
     watch.busy = false;
   }
@@ -3506,8 +3560,25 @@ async function pollWatchedFolder() {
 async function importScannedFiles(files, watch) {
   const current = activeTarget();
   // Ne pas interrompre la vérification en cours : on ne bascule que si rien n’est en cours.
-  const activate = !current || isTargetDone(current);
-  const added = await addFiles(files, { activate });
+  let activate = !current || isTargetDone(current);
+  const added = [];
+  for (const file of files) {
+    try {
+      const targets = await addFiles([file], { activate });
+      added.push(...targets);
+      if (targets.length) activate = false;
+      watch.attempts.delete(file.name);
+    } catch (error) {
+      const attempts = (watch.attempts.get(file.name) || 0) + 1;
+      watch.attempts.set(file.name, attempts);
+      if (attempts < WATCH_MAX_FILE_ATTEMPTS) {
+        watch.seen.delete(file.name); // réessayé au passage suivant
+      } else {
+        showToast(`Le scan « ${file.name} » n’a pas pu être lu (${error.message}). Ajoutez-le à la main.`);
+      }
+    }
+  }
+  if (!added.length) return;
   watch.received += added.length;
   for (const target of added) {
     if (target.fromPdf) continue; // déjà analysé à l’import du PDF
@@ -3530,10 +3601,14 @@ function renderFolderWatch() {
   elements.watchFolder.hidden = !supported;
   elements.watchFolder.textContent = state.watch ? "Arrêter la surveillance" : "Surveiller un dossier";
   elements.watchFolder.classList.toggle("is-active", Boolean(state.watch));
-  elements.watchStatus.hidden = !state.watch;
+  const warning = !state.watch && supported ? state.watchWarning : null;
+  elements.watchStatus.hidden = !state.watch && !warning;
+  elements.watchStatus.classList.toggle("watch-status-warning", Boolean(warning));
   if (state.watch) {
     const waiting = state.targets.filter((target) => !isTargetDone(target)).length;
     elements.watchStatus.textContent = `Dossier « ${state.watch.handle.name} » surveillé · ${state.watch.received} scan(s) reçu(s) · ${waiting} carton(s) à vérifier. Enregistrer ou ajouter au match passe au carton suivant.`;
+  } else if (warning) {
+    elements.watchStatus.textContent = `⚠ ${warning}`;
   }
 }
 
@@ -3794,6 +3869,7 @@ window.addEventListener("resize", () => {
 const savedData = loadSavedData();
 state.savedSeries = savedData.series;
 state.savedMatches = savedData.matches;
+restoreFolderWatchWarning();
 render();
 if (state.savedSeriesLoadError) showToast(state.savedSeriesLoadError);
 
