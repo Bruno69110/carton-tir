@@ -2359,7 +2359,17 @@ function cameraErrorMessage(error) {
   return `Impossible d’ouvrir la caméra${error.message ? ` : ${error.message}` : "."}`;
 }
 
+// Sur téléphone, l’appareil photo du système donne la pleine résolution (≈ 4000 px)
+// et la mise au point ; la vidéo du navigateur plafonne souvent à 640 × 480.
+function prefersSystemCamera() {
+  return Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+}
+
 async function openCamera() {
+  if (prefersSystemCamera()) {
+    elements.cameraPicker.click();
+    return;
+  }
   if (elements.cameraDialog.open) return;
   elements.cameraDialog.showModal();
   elements.cameraStatus.textContent = "Demande d’accès à la caméra…";
@@ -2372,7 +2382,7 @@ async function openCamera() {
 
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } },
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 3072 } },
       audio: false
     });
     if (!elements.cameraDialog.open) {
@@ -2400,6 +2410,18 @@ async function captureCameraFrame() {
     throw new Error("Aucune image caméra n’est disponible pour la capture.");
   }
 
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  // Photo pleine résolution du capteur quand le navigateur le permet.
+  const track = state.cameraStream && state.cameraStream.getVideoTracks()[0];
+  if (track && typeof window.ImageCapture === "function") {
+    try {
+      const still = await new window.ImageCapture(track).takePhoto();
+      if (still && still.size) return new File([still], `carton-${timestamp}.jpg`, { type: still.type || "image/jpeg" });
+    } catch {
+      // Sinon, on garde l’image de la vidéo.
+    }
+  }
+
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
@@ -2413,7 +2435,9 @@ async function captureCameraFrame() {
   if (!blob) {
     throw new Error("Le navigateur n’a pas pu créer la photo.");
   }
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  if (Math.min(canvas.width, canvas.height) < CAMERA_MIN_SIDE_PX) {
+    showToast(`Photo en basse résolution (${canvas.width} × ${canvas.height}) : pour plus de précision, prenez la photo avec l’appareil photo puis « + Ajouter ».`);
+  }
   return new File([blob], `carton-${timestamp}.jpg`, { type: "image/jpeg" });
 }
 
@@ -3429,6 +3453,7 @@ async function addImageFiles(imageFiles, { activate = true, disciplineId = state
 // ---- Surveillance d’un dossier de scans (Chrome / Edge sur ordinateur) ----
 
 const WATCH_INTERVAL_MS = 2000;
+const CAMERA_MIN_SIDE_PX = 1500; // en dessous, les trous ne font que quelques pixels
 const WATCH_MAX_FAILED_READS = 3; // dossier illisible 3 fois de suite : arrêt
 const WATCH_MAX_FILE_ATTEMPTS = 3; // un scan illisible est réessayé 3 fois
 const WATCH_ACTIVE_KEY = "carton.watch-active.v1";

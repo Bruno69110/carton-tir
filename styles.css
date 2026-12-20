@@ -414,6 +414,15 @@ body .discipline-card { padding: 8px 12px; }
   .how-step p { font-size: 10px; }
   .prototype-note p { font-size: 9px; }
   .score-panel { order: 2; }
+  /* « Votre carton » : titre et boutons sur une ligne, choix du carton en dessous. */
+  .target-panel .panel-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+  .target-panel .panel-heading .eyebrow { white-space: nowrap; }
+  .target-panel .panel-heading > div:first-child { grid-column: 1; grid-row: 1; }
+  .target-panel .panel-actions { grid-column: 2; grid-row: 1; margin-left: 0; }
+  .target-panel .panel-heading .select-wrap { grid-column: 1 / -1; grid-row: 2; margin-left: 0; }
+  .target-panel .panel-heading .select-wrap select { width: 100%; max-width: none; }
+  .shot-count-badge { font-size: 11px; padding: 5px 9px; }
+  .shot-count-badge strong { font-size: 17px; }
   .footer { min-height: 51px; }
 }
 
