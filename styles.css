@@ -217,6 +217,7 @@ select {
 .empty-target::after { inset: 30px; }
 .empty-target span { inset: 42px; border-color: var(--accent-highlight); }
 .empty-target i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); z-index: 1; }
+.photo-tip { max-width: 420px; margin: 14px auto 0; padding: 9px 12px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--accent-pale); color: #3f5245; font-size: 11px; line-height: 1.5; }
 .empty-state h3 { margin: 0 0 7px; font: 700 15px "Manrope", sans-serif; }
 .empty-state p { margin: 0 0 18px; color: var(--muted); font-size: 11px; line-height: 1.65; }
 .empty-actions { display: flex; align-items: center; justify-content: center; gap: 7px; }

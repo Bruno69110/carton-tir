@@ -2396,7 +2396,7 @@ async function openCamera() {
     if (!elements.cameraDialog.open) return;
     elements.cameraVideo.hidden = false;
     elements.cameraPlaceholder.hidden = true;
-    elements.cameraStatus.textContent = "Caméra prête. Cadrez le carton puis capturez la photo.";
+    elements.cameraStatus.textContent = "Caméra prête. Posez le carton à plat sur un fond noir, cadrez-le de face puis capturez la photo.";
     elements.capturePhoto.disabled = false;
   } catch (error) {
     stopCamera();

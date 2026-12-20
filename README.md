@@ -5,7 +5,7 @@ Les images et les impacts courants restent en mémoire le temps de la session ; 
 
 ## Démarrer
 
-Ouvrir `index.html` dans un navigateur récent. Aucune installation ni dépendance n’est nécessaire. Le bouton « Prendre une photo » ouvre l’aperçu caméra du navigateur sur PC et téléphone. Le navigateur doit autoriser l’accès caméra ; si l’accès est bloqué, utiliser HTTPS ou localhost, ou choisir un fichier à importer.
+Ouvrir `index.html` dans un navigateur récent. Aucune installation ni dépendance n’est nécessaire. Le bouton « Prendre une photo » ouvre l’aperçu caméra du navigateur sur PC et téléphone. Le navigateur doit autoriser l’accès caméra ; si l’accès est bloqué, utiliser HTTPS ou localhost, ou choisir un fichier à importer. Sur téléphone, ce bouton ouvre l’appareil photo du système, en pleine résolution. Pour une photo, poser le carton bien à plat sur un fond noir et tenir le téléphone juste au-dessus du centre, sans zoom : les trous ressortent noirs comme au scanner. Sur un fond clair ou coloré (moquette), un trou sur la partie claire du carton se voit mal et la tranche du carton décale les repères d’environ 0,5 mm ; sur fond noir, un même carton passe de 8 à 10 impacts trouvés sur 10.
 
 ## Scanner une série de cartons (PC)
 
