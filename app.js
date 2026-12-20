@@ -233,6 +233,7 @@ const elements = {
   savedCount: document.getElementById("saved-count"),
   savedList: document.getElementById("saved-list"),
   shotListHint: document.getElementById("shot-list-hint"),
+  shotCountBadge: document.getElementById("shot-count-badge"),
   shotList: document.getElementById("shot-list"),
   toast: document.getElementById("toast")
 };
@@ -2625,6 +2626,28 @@ function renderOverlay(target) {
   renderCursor(target);
 }
 
+// Compteur posé sur l’image : le nombre d’impacts trouvés reste visible sans faire défiler.
+function renderShotCountBadge(target, found, uncertainCount) {
+  const badge = elements.shotCountBadge;
+  if (!target) {
+    badge.hidden = true;
+    return;
+  }
+  const expected = expectedShotsFor(target);
+  badge.hidden = false;
+  badge.classList.toggle("is-complete", found === expected);
+  badge.classList.toggle("is-missing", found < expected);
+  badge.classList.toggle("is-extra", found > expected);
+  const status = found === expected
+    ? "le compte est bon"
+    : found < expected ? `${expected - found} manquant${expected - found > 1 ? "s" : ""}` : `${found - expected} de trop`;
+  const count = document.createElement("strong");
+  count.textContent = `${found}/${expected}`;
+  const label = document.createElement("span");
+  label.textContent = ` impacts · ${status}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}`;
+  badge.replaceChildren(count, label);
+}
+
 function renderShotList(target) {
   const scores = target ? scoresFor(target) : [];
   elements.shotList.replaceChildren();
@@ -2635,7 +2658,8 @@ function renderShotList(target) {
     empty.textContent = "Les scores apparaîtront ici.";
     elements.shotList.appendChild(empty);
     elements.seriesCount.textContent = target ? `0/${expectedShotsFor(target)} tirs` : "0 tirs";
-    elements.seriesCount.classList.remove("is-mismatch");
+    elements.seriesCount.classList.remove("is-mismatch", "is-missing", "is-complete");
+    renderShotCountBadge(target, 0, 0);
     elements.integerTotal.textContent = "—";
     elements.decimalTotal.textContent = "—";
     elements.shotListHint.textContent = "—";
@@ -2651,6 +2675,8 @@ function renderShotList(target) {
   const countMismatch = scores.length !== expected;
   elements.seriesCount.textContent = `${scores.length}/${expected} ${unit}`;
   elements.seriesCount.classList.toggle("is-mismatch", scores.length > expected);
+  elements.seriesCount.classList.toggle("is-missing", scores.length < expected);
+  elements.seriesCount.classList.toggle("is-complete", scores.length === expected);
   elements.integerTotal.textContent = String(integerTotal);
   elements.decimalTotal.textContent = formatDecimal(Math.round(decimalTotal * 10) / 10);
   const uncertainCount = scores.filter((score) => score.uncertaintyReasons.length > 0).length;
@@ -2660,6 +2686,7 @@ function renderShotList(target) {
     : countMismatch ? ` · ${expected - scores.length} manquant(s)` : "";
   elements.shotListHint.textContent = `${scores.length} ${unit}${countWarning}${uncertainCount ? ` · ${uncertainCount} à vérifier` : ""}${manualCount ? ` · ${manualCount} saisi(s) à la main` : ""}`;
   elements.shotListHint.classList.toggle("shot-list-hint-mismatch", scores.length > expected);
+  renderShotCountBadge(target, scores.length, uncertainCount);
 
   scores.forEach((score, index) => {
     const row = document.createElement("li");

@@ -179,6 +179,11 @@ select {
 .image-stage.empty { min-height: 350px; }
 .image-stage img { display: block; width: 100%; height: 100%; object-fit: fill; border-radius: 9px; transform-origin: center; }
 .target-overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; touch-action: none; transform-origin: center; }
+.shot-count-badge { position: absolute; left: 8px; top: 8px; z-index: 2; padding: 6px 11px; border: 1px solid rgba(32,39,34,.16); border-radius: 9px; background: rgba(255,255,255,.94); box-shadow: 0 2px 8px rgba(20,30,22,.16); color: #344239; font-size: 12px; font-weight: 600; pointer-events: none; }
+.shot-count-badge strong { font: 800 20px "Manrope", sans-serif; letter-spacing: -.4px; }
+.shot-count-badge.is-complete { border-color: var(--accent-border); background: rgba(236,245,231,.96); color: var(--green-dark); }
+.shot-count-badge.is-missing { border-color: #ebc27a; background: rgba(255,243,216,.96); color: #76520f; }
+.shot-count-badge.is-extra { border-color: #e3a593; background: rgba(251,238,233,.96); color: #a35241; }
 .image-zoom-controls { position: absolute; right: 8px; bottom: 8px; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid rgba(32,39,34,.16); border-radius: 9px; background: rgba(255,255,255,.94); box-shadow: 0 2px 8px rgba(20,30,22,.16); }
 .zoom-button, .zoom-level { min-width: 38px; height: 38px; padding: 0 8px; border: 1px solid #e4e9e1; border-radius: 6px; background: white; color: #344239; font-size: 18px; font-weight: 700; }
 .zoom-level { min-width: 58px; font-size: 11px; }
@@ -250,7 +255,9 @@ select {
 
 .score-panel { padding: 23px 20px 17px; }
 .score-heading { margin-bottom: 20px; }
-.series-count { padding: 6px 8px; border-radius: 6px; background: #f3f5f1; color: #6c776e; font-size: 9px; }
+.series-count { padding: 6px 9px; border-radius: 6px; background: #f3f5f1; color: #6c776e; font-size: 13px; font-weight: 700; }
+.series-count.is-complete { background: var(--green-pale); color: var(--green-dark); }
+.series-count.is-missing { background: #fff3d8; color: #76520f; }
 .score-total { padding: 16px; border-radius: 10px; background: #f4f7f1; }
 .score-total-top, .score-decimal-row { display: flex; align-items: baseline; justify-content: space-between; }
 .score-total-top > span:first-child, .score-decimal-row > span { color: #6d786f; font-size: 10px; }
